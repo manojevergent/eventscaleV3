@@ -208,7 +208,11 @@ async function buildCostDashboardInner(params: CostParams) {
     for (const r of chCostRows) {
       const dKey = r.day_ts.slice(0, 10);
       byDate[dKey] = byDate[dKey] || {};
-      const g = groupBy === "region" ? r.region : groupBy === "account" ? r.account_id : r.service;
+      const g = groupBy === "region" ? r.region
+        : groupBy === "account" ? r.account_id
+        : groupBy === "service" ? r.service
+        : groupBy === "none" ? "total"
+        : "unclassified"; // team/env: no real dimension in the ledger yet
       const amt = Number(r.cost) || 0;
       byDate[dKey][g] = (byDate[dKey][g] || 0) + amt;
       groupTotals[g] = (groupTotals[g] || 0) + amt;
@@ -223,6 +227,52 @@ async function buildCostDashboardInner(params: CostParams) {
       p.total = Object.values(gmap).reduce((a, b) => a + b, 0);
       total += p.total;
     }
+
+    // Previous equivalent period (same length window immediately before this
+    // one), so "vs previous Nd" deltas reflect real data instead of the
+    // always-zero placeholder the demo-only path below left behind.
+    const periodLen = dayKeys.length || days;
+    const firstDayMs = new Date(dayKeys[0] + "T00:00:00Z").getTime();
+    const prevDayKeys: string[] = [];
+    for (let i = periodLen; i >= 1; i--) prevDayKeys.push(dateKey(firstDayMs - i * 86400000));
+    const prevStartStr = prevDayKeys[0] + " 00:00:00";
+    const prevEndStr = prevDayKeys[prevDayKeys.length - 1] + " 23:59:59";
+
+    const prevCostRows = await clickhouse.query({
+      query: `SELECT
+          toStartOfDay(timestamp) AS day_ts,
+          service,
+          region,
+          account_id,
+          sum(cost_usd) AS cost
+        FROM eventscale.resource_cost
+        WHERE timestamp >= '${prevStartStr}' AND timestamp <= '${prevEndStr}'
+        ${params.accountId ? `AND account_id = '${params.accountId}'` : ""}
+        GROUP BY day_ts, service, region, account_id
+        ORDER BY day_ts ASC`,
+      format: "JSONEachRow",
+    }).then((r) => r.json() as Promise<Array<{ day_ts: string; service: string; region: string; account_id: string; cost: string }>>)
+      .catch(() => []);
+
+    const prevByDate: Record<string, Record<string, number>> = {};
+    for (const r of prevCostRows) {
+      const dKey = r.day_ts.slice(0, 10);
+      prevByDate[dKey] = prevByDate[dKey] || {};
+      const g = groupBy === "region" ? r.region
+        : groupBy === "account" ? r.account_id
+        : groupBy === "service" ? r.service
+        : groupBy === "none" ? "total"
+        : "unclassified";
+      const amt = Number(r.cost) || 0;
+      prevByDate[dKey][g] = (prevByDate[dKey][g] || 0) + amt;
+      groupPrevTotals[g] = (groupPrevTotals[g] || 0) + amt;
+    }
+    prevDayKeys.forEach((dKey, i) => {
+      const p = series[i];
+      if (!p) return;
+      const gmap = prevByDate[dKey] || {};
+      p.previous = Object.values(gmap).reduce((a, b) => a + b, 0);
+    });
   } else {
     // Fallback to real AWS Cost Explorer API prefetch
     const awsCostData = new Map<string, Array<{ date: string; amount: number; group?: string }>>();

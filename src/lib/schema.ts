@@ -137,6 +137,21 @@ const STATEMENTS = [
     ) ENGINE = MergeTree
     ORDER BY (created_at, id)
     TTL created_at + INTERVAL 90 DAY`,
+  `CREATE TABLE IF NOT EXISTS eventscale.commitment_recommendations (
+      id String,
+      account_id String,
+      commitment_type LowCardinality(String),
+      service String,
+      payment_option String,
+      term String,
+      recommended_hourly_commitment Float64 DEFAULT 0,
+      estimated_monthly_savings Float64 DEFAULT 0,
+      estimated_savings_pct Float64 DEFAULT 0,
+      upfront_cost Float64 DEFAULT 0,
+      current_on_demand_spend Float64 DEFAULT 0,
+      generated_at DateTime('UTC')
+    ) ENGINE = ReplacingMergeTree(generated_at)
+    ORDER BY id`,
 ];
 
 let ready: Promise<void> | null = null;

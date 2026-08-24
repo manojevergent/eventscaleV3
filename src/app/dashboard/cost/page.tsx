@@ -29,12 +29,14 @@ interface CostData {
 }
 
 const DAY_OPTS = [7, 30, 60, 90];
+// Team/Environment grouping and the Unblended metric aren't backed by real
+// data yet (the ledger has no team/env dimension and only ever stores
+// AmortizedCost) — hidden here rather than silently returning misleading
+// numbers. Re-add once those dimensions are actually ingested.
 const GROUP_OPTS = [
   { value: "service", label: "Service" },
   { value: "region", label: "Region" },
   { value: "account", label: "Account" },
-  { value: "team", label: "Team (showback)" },
-  { value: "env", label: "Environment" },
   { value: "none", label: "None" },
 ];
 const GRAN_OPTS = [
@@ -43,7 +45,6 @@ const GRAN_OPTS = [
 ];
 const METRIC_OPTS = [
   { value: "amortized", label: "Amortized" },
-  { value: "unblended", label: "Unblended" },
 ];
 
 export default function CostPage() {

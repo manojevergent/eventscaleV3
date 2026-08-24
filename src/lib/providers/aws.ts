@@ -264,6 +264,191 @@ export async function fetchAwsCost(
   }
 }
 
+// ---- Reserved Instance / Savings Plan coverage, utilization & recommendations ----
+
+export interface CommitmentUtilization {
+  utilizationPct: number;
+  totalCommitment: number;
+  usedCommitment: number;
+  unusedCommitment: number;
+  netSavings: number;
+}
+
+export interface CommitmentCoverage {
+  coveragePct: number;
+  onDemandCost: number;
+  coveredCost: number;
+}
+
+export async function fetchSavingsPlansUtilization(config: AwsConfig, days = 30): Promise<CommitmentUtilization | null> {
+  if (!isAwsConfigured(config)) return null;
+  try {
+    const { CostExplorerClient, GetSavingsPlansUtilizationCommand } = await import("@aws-sdk/client-cost-explorer");
+    const ce = await makeClient(CostExplorerClient, config);
+    const end = todayStr();
+    const start = addDays(end, -days);
+    const resp = await ce.send(new GetSavingsPlansUtilizationCommand({ TimePeriod: { Start: start, End: end } }));
+    const u = resp.Total?.Utilization;
+    const s = resp.Total?.Savings;
+    return {
+      utilizationPct: Number(u?.UtilizationPercentage) || 0,
+      totalCommitment: Number(u?.TotalCommitment) || 0,
+      usedCommitment: Number(u?.UsedCommitment) || 0,
+      unusedCommitment: Number(u?.UnusedCommitment) || 0,
+      netSavings: Number(s?.NetSavings) || 0,
+    };
+  } catch (err) {
+    console.error("[aws] Savings Plans utilization failed:", err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+export async function fetchSavingsPlansCoverage(config: AwsConfig, days = 30): Promise<CommitmentCoverage | null> {
+  if (!isAwsConfigured(config)) return null;
+  try {
+    const { CostExplorerClient, GetSavingsPlansCoverageCommand } = await import("@aws-sdk/client-cost-explorer");
+    const ce = await makeClient(CostExplorerClient, config);
+    const end = todayStr();
+    const start = addDays(end, -days);
+    const resp = await ce.send(new GetSavingsPlansCoverageCommand({ TimePeriod: { Start: start, End: end } }));
+    let onDemand = 0;
+    let covered = 0;
+    for (const r of resp.SavingsPlansCoverages || []) {
+      onDemand += Number(r.Coverage?.OnDemandCost) || 0;
+      covered += Number(r.Coverage?.SpendCoveredBySavingsPlans) || 0;
+    }
+    const total = onDemand + covered;
+    return { coveragePct: total ? (covered / total) * 100 : 0, onDemandCost: onDemand, coveredCost: covered };
+  } catch (err) {
+    console.error("[aws] Savings Plans coverage failed:", err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+export async function fetchReservationUtilization(config: AwsConfig, days = 30): Promise<CommitmentUtilization | null> {
+  if (!isAwsConfigured(config)) return null;
+  try {
+    const { CostExplorerClient, GetReservationUtilizationCommand } = await import("@aws-sdk/client-cost-explorer");
+    const ce = await makeClient(CostExplorerClient, config);
+    const end = todayStr();
+    const start = addDays(end, -days);
+    const resp = await ce.send(new GetReservationUtilizationCommand({ TimePeriod: { Start: start, End: end } }));
+    const t = resp.Total;
+    return {
+      utilizationPct: Number(t?.UtilizationPercentage) || 0,
+      totalCommitment: Number(t?.PurchasedHours) || 0,
+      usedCommitment: Number(t?.TotalActualHours) || 0,
+      unusedCommitment: Number(t?.UnusedHours) || 0,
+      netSavings: Number(t?.NetRISavings) || 0,
+    };
+  } catch (err) {
+    console.error("[aws] Reservation utilization failed:", err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+export async function fetchReservationCoverage(config: AwsConfig, days = 30): Promise<CommitmentCoverage | null> {
+  if (!isAwsConfigured(config)) return null;
+  try {
+    const { CostExplorerClient, GetReservationCoverageCommand } = await import("@aws-sdk/client-cost-explorer");
+    const ce = await makeClient(CostExplorerClient, config);
+    const end = todayStr();
+    const start = addDays(end, -days);
+    const resp = await ce.send(new GetReservationCoverageCommand({ TimePeriod: { Start: start, End: end } }));
+    const onDemand = Number(resp.Total?.CoverageCost?.OnDemandCost) || 0;
+    const pct = Number(resp.Total?.CoverageHours?.CoverageHoursPercentage) || 0;
+    return { coveragePct: pct, onDemandCost: onDemand, coveredCost: 0 };
+  } catch (err) {
+    console.error("[aws] Reservation coverage failed:", err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+export interface CommitmentRecommendation {
+  commitmentType: "savings-plan" | "reservation";
+  service: string;
+  paymentOption: string;
+  term: string;
+  recommendedHourlyCommitment: number;
+  estimatedMonthlySavings: number;
+  estimatedSavingsPct: number;
+  upfrontCost: number;
+  currentOnDemandSpend: number;
+}
+
+// Compute Savings Plans cover EC2/Fargate/Lambda usage across the account —
+// the broadest, safest recommendation type (no instance-family lock-in).
+export async function fetchSavingsPlansRecommendation(config: AwsConfig): Promise<CommitmentRecommendation | null> {
+  if (!isAwsConfigured(config)) return null;
+  try {
+    const { CostExplorerClient, GetSavingsPlansPurchaseRecommendationCommand } = await import("@aws-sdk/client-cost-explorer");
+    const ce = await makeClient(CostExplorerClient, config);
+    const resp = await ce.send(
+      new GetSavingsPlansPurchaseRecommendationCommand({
+        SavingsPlansType: "COMPUTE_SP",
+        TermInYears: "ONE_YEAR",
+        PaymentOption: "NO_UPFRONT",
+        LookbackPeriodInDays: "THIRTY_DAYS",
+      })
+    );
+    const s = resp.SavingsPlansPurchaseRecommendation?.SavingsPlansPurchaseRecommendationSummary;
+    if (!s || !Number(s.HourlyCommitmentToPurchase)) return null;
+    return {
+      commitmentType: "savings-plan",
+      service: "Compute (EC2 / Fargate / Lambda)",
+      paymentOption: "No Upfront",
+      term: "1 year",
+      recommendedHourlyCommitment: Number(s.HourlyCommitmentToPurchase) || 0,
+      estimatedMonthlySavings: Number(s.EstimatedMonthlySavingsAmount) || 0,
+      estimatedSavingsPct: Number(s.EstimatedSavingsPercentage) || 0,
+      upfrontCost: 0,
+      currentOnDemandSpend: Number(s.CurrentOnDemandSpend) || 0,
+    };
+  } catch (err) {
+    console.error("[aws] Savings Plans recommendation failed:", err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+// Reserved Instance recommendations are per-service (EC2, RDS, ...); the
+// caller picks which services to check based on where real spend is.
+export async function fetchReservationRecommendation(config: AwsConfig, service: string): Promise<CommitmentRecommendation | null> {
+  if (!isAwsConfigured(config)) return null;
+  try {
+    const { CostExplorerClient, GetReservationPurchaseRecommendationCommand } = await import("@aws-sdk/client-cost-explorer");
+    const ce = await makeClient(CostExplorerClient, config);
+    const resp = await ce.send(
+      new GetReservationPurchaseRecommendationCommand({
+        Service: service,
+        LookbackPeriodInDays: "THIRTY_DAYS",
+        TermInYears: "ONE_YEAR",
+        PaymentOption: "NO_UPFRONT",
+      })
+    );
+    const details = (resp.Recommendations || []).flatMap((r) => r.RecommendationDetails || []);
+    if (!details.length) return null;
+    const monthlySavings = details.reduce((a, d) => a + (Number(d.EstimatedMonthlySavingsAmount) || 0), 0);
+    const upfront = details.reduce((a, d) => a + (Number(d.UpfrontCost) || 0), 0);
+    const recurring = details.reduce((a, d) => a + (Number(d.RecurringStandardMonthlyCost) || 0), 0);
+    const onDemandEquivalent = details.reduce((a, d) => a + (Number(d.EstimatedMonthlyOnDemandCost) || 0), 0);
+    if (!onDemandEquivalent && !monthlySavings) return null;
+    return {
+      commitmentType: "reservation",
+      service,
+      paymentOption: "No Upfront",
+      term: "1 year",
+      recommendedHourlyCommitment: Math.round((recurring / 730) * 10000) / 10000,
+      estimatedMonthlySavings: monthlySavings,
+      estimatedSavingsPct: onDemandEquivalent ? (monthlySavings / onDemandEquivalent) * 100 : 0,
+      upfrontCost: upfront,
+      currentOnDemandSpend: onDemandEquivalent,
+    };
+  } catch (err) {
+    console.error("[aws] Reservation recommendation (" + service + ") failed:", err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
 export async function fetchAwsCostForecast(config: AwsConfig, days = 30): Promise<Array<{ date: string; amount: number }>> {
   if (isAwsConfigured(config)) {
     try {

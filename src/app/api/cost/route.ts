@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { buildCostDashboard, type CostParams } from "@/lib/cost-engine";
+import { cachedJson } from "@/lib/http-cache";
 
 export async function GET(request: NextRequest) {
   try {
@@ -14,7 +15,7 @@ export async function GET(request: NextRequest) {
       groupBy: (sp.get("groupBy") as CostParams["groupBy"]) || "service",
       forecast: sp.get("forecast") !== "0",
     });
-    return NextResponse.json(dashboard);
+    return cachedJson(dashboard, 30);
   } catch (err) {
     console.error("[cost] failed:", err);
     return NextResponse.json({ error: String(err) }, { status: 500 });

@@ -1,7 +1,20 @@
 import { chInsertRows, chSelect } from "@/lib/clickhouse";
 import { ensureSchema } from "@/lib/schema";
 import { listAccounts } from "@/lib/accounts";
-import { isAwsConfigured } from "@/lib/providers/aws";
+import {
+  isAwsConfigured,
+  fetchSavingsPlansCoverage,
+  fetchSavingsPlansUtilization,
+  fetchReservationCoverage,
+  fetchReservationUtilization,
+  fetchSavingsPlansRecommendation,
+  fetchReservationRecommendation,
+} from "@/lib/providers/aws";
+
+// The two highest-spend RI-eligible services in this account (confirmed via
+// the real cost ledger) — expand this list if other services grow enough to
+// carry a commitment recommendation.
+const RI_SERVICES = ["Amazon Elastic Compute Cloud - Compute", "Amazon Relational Database Service"];
 
 export async function syncCommitments(): Promise<number> {
   await ensureSchema();
@@ -60,11 +73,105 @@ export async function syncCommitments(): Promise<number> {
         },
       ]);
       n++;
+
+      // Real per-commitment-type coverage & utilization, via Cost Explorer's
+      // dedicated APIs rather than the PURCHASE_TYPE proxy above (which mixes
+      // coverage and utilization into one rough number).
+      const [spCoverage, spUtilization, riCoverage, riUtilization] = await Promise.all([
+        fetchSavingsPlansCoverage(acc.config, 30),
+        fetchSavingsPlansUtilization(acc.config, 30),
+        fetchReservationCoverage(acc.config, 30),
+        fetchReservationUtilization(acc.config, 30),
+      ]);
+      const rows: Array<Record<string, unknown>> = [];
+      if (spCoverage || spUtilization) {
+        rows.push({
+          id: acc.id + ":sp",
+          provider: "aws",
+          account_id: acc.id,
+          kind: "savings-plan",
+          coverage_pct: spCoverage?.coveragePct || 0,
+          utilized_pct: spUtilization?.utilizationPct || 0,
+          hourly_commitment: spUtilization?.totalCommitment || 0,
+          on_demand_cost: spCoverage?.onDemandCost || 0,
+          expires_at: null,
+          region: "",
+          updated_at: now,
+        });
+      }
+      if (riCoverage || riUtilization) {
+        rows.push({
+          id: acc.id + ":ri",
+          provider: "aws",
+          account_id: acc.id,
+          kind: "reservation",
+          coverage_pct: riCoverage?.coveragePct || 0,
+          utilized_pct: riUtilization?.utilizationPct || 0,
+          hourly_commitment: riUtilization?.totalCommitment || 0,
+          on_demand_cost: riCoverage?.onDemandCost || 0,
+          expires_at: null,
+          region: "",
+          updated_at: now,
+        });
+      }
+      if (rows.length) {
+        await chInsertRows("eventscale.commitments", rows);
+      }
     } catch (err) {
       console.warn("[commitments] coverage failed for", acc.id, err);
     }
   }
   return n;
+}
+
+export async function syncCommitmentRecommendations(): Promise<number> {
+  await ensureSchema();
+  const accounts = await listAccounts(true);
+  const now = new Date().toISOString().slice(0, 19).replace("T", " ");
+  let n = 0;
+  for (const acc of accounts) {
+    if (acc.provider !== "aws" || !isAwsConfigured(acc.config)) continue;
+    const results = await Promise.all([
+      fetchSavingsPlansRecommendation(acc.config),
+      ...RI_SERVICES.map((svc) => fetchReservationRecommendation(acc.config, svc)),
+    ]);
+    const rows = results
+      .filter((r): r is NonNullable<typeof r> => r != null)
+      .map((r) => ({
+        id: acc.id + ":" + r.commitmentType + ":" + r.service,
+        account_id: acc.id,
+        commitment_type: r.commitmentType,
+        service: r.service,
+        payment_option: r.paymentOption,
+        term: r.term,
+        recommended_hourly_commitment: r.recommendedHourlyCommitment,
+        estimated_monthly_savings: r.estimatedMonthlySavings,
+        estimated_savings_pct: r.estimatedSavingsPct,
+        upfront_cost: r.upfrontCost,
+        current_on_demand_spend: r.currentOnDemandSpend,
+        generated_at: now,
+      }));
+    if (rows.length) {
+      await chInsertRows("eventscale.commitment_recommendations", rows);
+      n += rows.length;
+    }
+  }
+  return n;
+}
+
+export async function listCommitmentRecommendations() {
+  await ensureSchema();
+  try {
+    return await chSelect<Record<string, string | number>>(
+      `SELECT id, account_id, commitment_type, service, payment_option, term,
+              recommended_hourly_commitment, estimated_monthly_savings,
+              estimated_savings_pct, upfront_cost, current_on_demand_spend, generated_at
+       FROM eventscale.commitment_recommendations FINAL
+       ORDER BY estimated_monthly_savings DESC`
+    );
+  } catch {
+    return [];
+  }
 }
 
 export async function listCommitments() {

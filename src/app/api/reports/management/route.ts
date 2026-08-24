@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireRole, auditLog } from "@/lib/guard";
 import { buildManagementReport, managementReportToCsv } from "@/lib/management-report";
+import { cachedJson } from "@/lib/http-cache";
 
 // GET /api/reports/management?year=2026[&format=csv]
 // Executive cost matrix: Customer × Region × Month with No Event and
@@ -32,7 +33,7 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    return NextResponse.json({ ok: true, ...report });
+    return cachedJson({ ok: true, ...report }, 60);
   } catch (err) {
     console.error("[api/reports/management] failed:", err);
     return NextResponse.json({ ok: false, error: String(err) }, { status: 500 });

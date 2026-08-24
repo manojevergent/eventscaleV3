@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { chSelect } from "@/lib/clickhouse";
+import { cachedJson } from "@/lib/http-cache";
 
 function round(n: number, digits = 2) {
   const f = Math.pow(10, digits);
@@ -73,5 +74,5 @@ export async function GET(request: NextRequest) {
     series = [];
   }
 
-  return NextResponse.json({ metric, period, series });
+  return cachedJson({ metric, period, series }, 15);
 }

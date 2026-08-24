@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { buildCostDashboard } from "@/lib/cost-engine";
 import { getCustomerDetail } from "@/lib/customers";
+import { cachedJson } from "@/lib/http-cache";
 
 export async function GET(request: NextRequest) {
   try {
@@ -21,7 +22,7 @@ export async function GET(request: NextRequest) {
         ? actualSeries[actualSeries.length - 1].total - actualSeries[actualSeries.length - 2].total
         : 0;
 
-    return NextResponse.json({
+    return cachedJson({
       generatedAt: new Date().toISOString(),
       horizonDays: days,
       cost,
@@ -30,7 +31,7 @@ export async function GET(request: NextRequest) {
       costs,
       traffic,
       forecast: cost.series.filter((p) => p.forecast != null).map((p) => ({ time: p.time, current: p.forecast })),
-    });
+    }, 30);
   } catch (err) {
     console.error("[trends] failed:", err);
     return NextResponse.json({ error: String(err) }, { status: 500 });
