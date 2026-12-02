@@ -45,6 +45,12 @@ export async function GET(request: NextRequest) {
 
   const metric = request.nextUrl.searchParams.get("metric") || "requests";
   const period = request.nextUrl.searchParams.get("period") || "1d";
+  if (metric !== "cost" && metric !== "requests") {
+    return NextResponse.json({ ok: false, error: "Invalid metric" }, { status: 400 });
+  }
+  if (period !== "1d" && period !== "7d") {
+    return NextResponse.json({ ok: false, error: "Invalid period" }, { status: 400 });
+  }
   const points = period === "7d" ? 168 : 24;
   const table = metric === "cost" ? "resource_cost" : "newrelic_metrics";
   const valueCol = metric === "cost" ? "cost_usd" : "calls_per_minute";
@@ -59,7 +65,7 @@ export async function GET(request: NextRequest) {
       ORDER BY time
     `);
   } catch (err) {
-    console.error("[csv] ClickHouse query failed:", err);
+    console.error("[csv] ClickHouse query failed (generic error)");
   }
 
   const series = buildSeries(rows, points);

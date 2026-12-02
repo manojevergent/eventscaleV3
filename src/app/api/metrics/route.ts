@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { chSelect } from "@/lib/clickhouse";
 import { cachedJson } from "@/lib/http-cache";
+import { requireRole } from "@/lib/guard";
 
 function round(n: number, digits = 2) {
   const f = Math.pow(10, digits);
@@ -18,6 +19,8 @@ const METRICS = {
 } as const;
 
 export async function GET(request: NextRequest) {
+  const guard = await requireRole(request, "read.metrics");
+  if (guard.denied) return guard.denied;
   const metric = request.nextUrl.searchParams.get("metric") === "cost" ? "cost" : "requests";
   const period = request.nextUrl.searchParams.get("period") === "7d" ? "7d" : "1d";
   const points = period === "7d" ? 168 : 24;
@@ -44,7 +47,7 @@ export async function GET(request: NextRequest) {
       { hours: lookback }
     );
   } catch (err) {
-    console.error("[metrics] ClickHouse query failed:", err);
+    console.error("[metrics] ClickHouse query failed (generic error)");
   }
 
   const byTime = new Map<string, number>();

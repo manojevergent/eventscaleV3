@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireRole } from "@/lib/guard";
 import { upsertAccount, listAccounts, deleteAccount } from "@/lib/accounts";
 import { isSsrfSafeUrl, assertHttpsUrl } from "@/lib/ssrf";
 
@@ -9,7 +10,9 @@ const INTEGRATION_DEFS: Record<string, { name: string; fields: string[]; hint: s
   webhook: { name: "Generic Webhook", fields: ["url", "secret"], urlField: "url", hint: "POST JSON payloads to any endpoint." },
 };
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const guard = await requireRole(request, "integrations.view");
+  if (guard.denied) return guard.denied;
   const accounts = await listAccounts(false);
   const integrations = Object.entries(INTEGRATION_DEFS).map(([key, def]) => {
     const stored = accounts.find((a) => a.provider === "integration:" + key);
@@ -28,6 +31,8 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const guard = await requireRole(request, "integrations.update");
+  if (guard.denied) return guard.denied;
   const body = await request.json().catch(() => ({}));
   const { id, config } = body;
   if (!id || !INTEGRATION_DEFS[id]) {
@@ -61,6 +66,8 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const guard = await requireRole(request, "integrations.update");
+  if (guard.denied) return guard.denied;
   const id = request.nextUrl.searchParams.get("id");
   if (!id || !INTEGRATION_DEFS[id]) {
     return NextResponse.json({ ok: false, error: "Unknown integration id" }, { status: 400 });

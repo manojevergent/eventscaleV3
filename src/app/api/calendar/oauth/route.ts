@@ -15,10 +15,14 @@ export async function GET(request: NextRequest) {
 
   const state = createOauthState();
   const res = NextResponse.redirect(calendarAuthUrl(state));
+  const isHttps = process.env.NEXTAUTH_URL?.startsWith("https://") === true;
+  if (!isHttps && process.env.NODE_ENV === "production") {
+    throw new Error("OAuth requires NEXTAUTH_URL with https:// in production");
+  }
   res.cookies.set("es_gcal_oauth", state, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NEXTAUTH_URL?.startsWith("https://") ?? false,
+    secure: isHttps,
     path: "/api/calendar/oauth",
     maxAge: 600,
   });
