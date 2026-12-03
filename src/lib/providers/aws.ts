@@ -3,6 +3,7 @@
 
 import { hourlyResourceCost, MockAsset } from "@/lib/mock";
 import { isMockEnabled } from "@/lib/mock-mode";
+import { hourlyRateFor, hoursInMonth } from "@/lib/instance-catalog";
 
 export interface AwsConfig {
   demo?: boolean;
@@ -46,6 +47,11 @@ export async function scrapeAws(config: AwsConfig): Promise<MockAsset[]> {
     ? config.regions
     : ["us-east-1", "us-west-2", "eu-west-1"];
 
+  // Every monthly estimate below is hourlyRate * the real hour count of the
+  // current calendar month (672/696/720/744) — never a flat 730.
+  const monthHours = hoursInMonth();
+  const monthly = (hourlyRate: number) => hourlyRate * monthHours;
+
   const push = (service: string, region: string, resourceId: string, name: string, type: string, metadata: Record<string, unknown>, cost: number) =>
     assets.push({ service, resourceId, region, name, resourceType: type, metadata, estMonthlyCost: Math.round(cost * 100) / 100 });
 
@@ -53,6 +59,13 @@ export async function scrapeAws(config: AwsConfig): Promise<MockAsset[]> {
   await Promise.all(
     regions.map(async (region) => {
       const regionCfg = { ...config, regions: [region] };
+      // Collect EC2 and RDS instance IDs first so we can batch-fetch
+      // CPUUtilization from CloudWatch in a single GetMetricData call.
+      type Ec2Item = { id: string; name: string; type: string; state: string; cost: number };
+      type RdsItem = { id: string; name: string; cls: string; meta: Record<string, unknown>; cost: number };
+      const ec2Items: Ec2Item[] = [];
+      const rdsItems: RdsItem[] = [];
+
       try {
         const { EC2Client, DescribeInstancesCommand } = await import("@aws-sdk/client-ec2");
         const ec2 = await makeClient(EC2Client, regionCfg);
@@ -60,32 +73,80 @@ export async function scrapeAws(config: AwsConfig): Promise<MockAsset[]> {
         const res = (instances.Reservations || []).flatMap((r) => r.Instances || []);
         res.forEach((i) => {
           const type = i.InstanceType as string;
-          const cost = (i.State?.Name === "running" ? 0.05 : 0.001) * 730;
-          push("AmazonEC2", region, i.InstanceId!, i.Tags?.find((t) => t.Key === "Name")?.Value || i.InstanceId!, type, { instance_type: type, state: i.State?.Name }, cost);
+          const rate = i.State?.Name === "running" ? hourlyRateFor(type) ?? 0.05 : 0.001;
+          ec2Items.push({ id: i.InstanceId!, name: i.Tags?.find((t) => t.Key === "Name")?.Value || i.InstanceId!, type, state: i.State?.Name || "unknown", cost: monthly(rate) });
         });
       } catch {}
+
       try {
         const { S3Client, ListBucketsCommand } = await import("@aws-sdk/client-s3");
         const s3 = await makeClient(S3Client, regionCfg);
         const buckets = await s3.send(new ListBucketsCommand({}));
         (buckets.Buckets || []).forEach((b) =>
-          push("AmazonS3", region, b.Name!, b.Name!, "Bucket", { storage_gb: 0 }, 0.05 * 730)
+          push("AmazonS3", region, b.Name!, b.Name!, "Bucket", { storage_gb: 0 }, monthly(0.05))
         );
       } catch {}
+
       try {
         const { RDSClient, DescribeDBInstancesCommand } = await import("@aws-sdk/client-rds");
         const rds = await makeClient(RDSClient, regionCfg);
         const dbs = await rds.send(new DescribeDBInstancesCommand({ MaxRecords: 100 }));
-        (dbs.DBInstances || []).forEach((d) =>
-          push("AmazonRDS", region, d.DBInstanceIdentifier!, d.DBInstanceIdentifier!, d.DBInstanceClass!, { engine: d.Engine, multi_az: d.MultiAZ }, 0.1 * 730)
-        );
+        (dbs.DBInstances || []).forEach((d) => {
+          const cls = d.DBInstanceClass!;
+          const rate = (hourlyRateFor(cls) ?? 0.1) * (d.MultiAZ ? 2 : 1);
+          rdsItems.push({ id: d.DBInstanceIdentifier!, name: d.DBInstanceIdentifier!, cls, meta: { engine: d.Engine, multi_az: d.MultiAZ }, cost: monthly(rate) });
+        });
       } catch {}
+
+      // Batch-fetch 7-day average CPUUtilization for EC2 + RDS in one call.
+      const utilMap = new Map<string, number>();
+      if (ec2Items.length > 0 || rdsItems.length > 0) {
+        try {
+          const { CloudWatchClient, GetMetricDataCommand } = await import("@aws-sdk/client-cloudwatch");
+          const cw = await makeClient(CloudWatchClient, regionCfg);
+          const endTime = new Date();
+          const startTime = new Date(endTime.getTime() - 7 * 86400000);
+          const queries = [
+            ...ec2Items.map((inst, i) => ({
+              Id: `ec2_${i}`,
+              MetricStat: { Metric: { Namespace: "AWS/EC2", MetricName: "CPUUtilization", Dimensions: [{ Name: "InstanceId", Value: inst.id }] }, Period: 86400, Stat: "Average" },
+              ReturnData: true,
+            })),
+            ...rdsItems.map((inst, i) => ({
+              Id: `rds_${i}`,
+              MetricStat: { Metric: { Namespace: "AWS/RDS", MetricName: "CPUUtilization", Dimensions: [{ Name: "DBInstanceIdentifier", Value: inst.id }] }, Period: 86400, Stat: "Average" },
+              ReturnData: true,
+            })),
+          ];
+          // GetMetricData max 500 per call
+          for (let qi = 0; qi < queries.length; qi += 500) {
+            const result = await cw.send(new GetMetricDataCommand({ MetricDataQueries: queries.slice(qi, qi + 500), StartTime: startTime, EndTime: endTime }));
+            for (const r of result.MetricDataResults || []) {
+              const isEc2 = r.Id!.startsWith("ec2_");
+              const idx = Number(r.Id!.replace("ec2_", "").replace("rds_", ""));
+              const resourceId = isEc2 ? ec2Items[idx]?.id : rdsItems[idx]?.id;
+              if (!resourceId) continue;
+              const vals = r.Values || [];
+              if (vals.length > 0) utilMap.set(resourceId, Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10);
+            }
+          }
+        } catch {}
+      }
+
+      // Push EC2 and RDS with real cpu_util from CloudWatch (0 if unavailable)
+      for (const inst of ec2Items) {
+        push("AmazonEC2", region, inst.id, inst.name, inst.type, { instance_type: inst.type, state: inst.state, cpu_util: utilMap.get(inst.id) ?? 0 }, inst.cost);
+      }
+      for (const inst of rdsItems) {
+        push("AmazonRDS", region, inst.id, inst.name, inst.cls, { ...inst.meta, cpu_util: utilMap.get(inst.id) ?? 0 }, inst.cost);
+      }
+
       try {
         const { LambdaClient, ListFunctionsCommand } = await import("@aws-sdk/client-lambda");
         const lambda = await makeClient(LambdaClient, regionCfg);
         const fns = await lambda.send(new ListFunctionsCommand({ MaxItems: 100 }));
         (fns.Functions || []).forEach((f) =>
-          push("AWSLambda", region, f.FunctionName!, f.FunctionName!, "Function", { runtime: f.Runtime, memory: f.MemorySize }, 0.02 * 730)
+          push("AWSLambda", region, f.FunctionName!, f.FunctionName!, "Function", { runtime: f.Runtime, memory: f.MemorySize }, monthly(0.02))
         );
       } catch {}
       try {
@@ -93,7 +154,7 @@ export async function scrapeAws(config: AwsConfig): Promise<MockAsset[]> {
         const ddb = await makeClient(DynamoDBClient, regionCfg);
         const tables = await ddb.send(new ListTablesCommand({ Limit: 100 }));
         (tables.TableNames || []).forEach((t) =>
-          push("AmazonDynamoDB", region, t, t, "Table", {}, 0.1 * 730)
+          push("AmazonDynamoDB", region, t, t, "Table", {}, monthly(0.1))
         );
       } catch {}
       try {
@@ -102,7 +163,7 @@ export async function scrapeAws(config: AwsConfig): Promise<MockAsset[]> {
         const clusters = await ecs.send(new ListClustersCommand({ maxResults: 100 }));
         (clusters.clusterArns || []).forEach((c) => {
           const name = c.split("/").pop()!;
-          push("AmazonECS", region, name, name, "Cluster", {}, 0.05 * 730);
+          push("AmazonECS", region, name, name, "Cluster", {}, monthly(0.05));
         });
       } catch {}
       try {
@@ -110,16 +171,8 @@ export async function scrapeAws(config: AwsConfig): Promise<MockAsset[]> {
         const elb = await makeClient(ElasticLoadBalancingV2Client, regionCfg);
         const lbs = await elb.send(new DescribeLoadBalancersCommand({ PageSize: 100 }));
         (lbs.LoadBalancers || []).forEach((lb) =>
-          push("AmazonElasticLoadBalancing", region, lb.LoadBalancerName!, lb.LoadBalancerName!, lb.Type!, { scheme: lb.Scheme }, 0.03 * 730)
+          push("AmazonElasticLoadBalancing", region, lb.LoadBalancerName!, lb.LoadBalancerName!, lb.Type!, { scheme: lb.Scheme }, monthly(0.03))
         );
-      } catch {}
-      try {
-        const { CloudWatchClient, ListMetricsCommand } = await import("@aws-sdk/client-cloudwatch");
-        const cw = await makeClient(CloudWatchClient, regionCfg);
-        const metrics = await cw.send(new ListMetricsCommand({ Namespace: "AWS/EC2" }));
-        (metrics.Metrics || []).forEach((m, i) => {
-          if (i < 20) push("AmazonCloudWatch", region, "alarm-" + m.MetricName + "-" + i, m.MetricName + " alarm", "Alarm", {}, 0.002 * 730);
-        });
       } catch {}
     })
   );
@@ -129,7 +182,7 @@ export async function scrapeAws(config: AwsConfig): Promise<MockAsset[]> {
     const r53 = await makeClient(Route53Client, config);
     const zones = await r53.send(new ListHostedZonesCommand({ MaxItems: 100 }));
     (zones.HostedZones || []).forEach((z) =>
-      push("AmazonRoute53", "global", z.Id!.replace("/hostedzone/", ""), z.Name!.replace(/\.$/, ""), "HostedZone", {}, 0.02 * 730)
+      push("AmazonRoute53", "global", z.Id!.replace("/hostedzone/", ""), z.Name!.replace(/\.$/, ""), "HostedZone", {}, monthly(0.02))
     );
   } catch {}
 
@@ -138,7 +191,7 @@ export async function scrapeAws(config: AwsConfig): Promise<MockAsset[]> {
     const sns = await makeClient(SNSClient, config);
     const topics = await sns.send(new ListTopicsCommand({}));
     (topics.Topics || []).forEach((t, i) =>
-      push("AmazonSNS", "us-east-1", "sns-" + i, "sns-topic-" + i, "Topic", {}, 0.005 * 730)
+      push("AmazonSNS", "us-east-1", "sns-" + i, "sns-topic-" + i, "Topic", {}, monthly(0.005))
     );
   } catch {}
 
@@ -437,7 +490,7 @@ export async function fetchReservationRecommendation(config: AwsConfig, service:
       service,
       paymentOption: "No Upfront",
       term: "1 year",
-      recommendedHourlyCommitment: Math.round((recurring / 730) * 10000) / 10000,
+      recommendedHourlyCommitment: Math.round((recurring / hoursInMonth()) * 10000) / 10000,
       estimatedMonthlySavings: monthlySavings,
       estimatedSavingsPct: onDemandEquivalent ? (monthlySavings / onDemandEquivalent) * 100 : 0,
       upfrontCost: upfront,

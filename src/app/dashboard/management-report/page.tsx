@@ -47,7 +47,7 @@ export default function ManagementReportPage() {
   const [year, setYear] = useState(currentYear);
   const [data, setData] = useState<ManagementReport | null>(null);
   const [loading, setLoading] = useState(true);
-  const [exporting, setExporting] = useState(false);
+  const [exporting, setExporting] = useState<"detailed" | "summary" | false>(false);
 
   const load = useCallback(async (y: number) => {
     setLoading(true);
@@ -67,21 +67,28 @@ export default function ManagementReportPage() {
     load(year);
   }, [load, year]);
 
-  const exportCsv = useCallback(async () => {
-    setExporting(true);
+  const exportCsv = useCallback(async (mode: "detailed" | "summary") => {
+    setExporting(mode);
     try {
-      const res = await fetch(`/api/reports/management?year=${year}&format=csv`);
+      const format = mode === "summary" ? "csv-summary" : "csv";
+      const res = await fetch(`/api/reports/management?year=${year}&format=${format}`);
       if (!res.ok) throw new Error("Export failed");
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `management-cost-report-${year}.csv`;
+      a.download = mode === "summary"
+        ? `management-cost-report-${year}-summary.csv`
+        : `management-cost-report-${year}.csv`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      toast.success("Exported to CSV", { description: "Opens directly in Excel with the same layout." });
+      toast.success(mode === "summary" ? "Summary exported" : "Exported to CSV", {
+        description: mode === "summary"
+          ? "One row per customer — regions consolidated."
+          : "Full detail — one row per customer × region.",
+      });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Export failed");
     } finally {
@@ -133,9 +140,13 @@ export default function ManagementReportPage() {
           <Button variant="outline" size="sm" onClick={() => load(year)} disabled={loading} className="h-9 gap-1.5">
             <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} /> Refresh
           </Button>
-          <Button size="sm" onClick={exportCsv} disabled={exporting || !data} className="h-9 gap-1.5 font-semibold">
-            {exporting ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-            Export to Excel (CSV)
+          <Button size="sm" onClick={() => exportCsv("summary")} disabled={!!exporting || !data} className="h-9 gap-1.5" variant="outline">
+            {exporting === "summary" ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <FileSpreadsheet className="h-3.5 w-3.5" />}
+            Summary CSV
+          </Button>
+          <Button size="sm" onClick={() => exportCsv("detailed")} disabled={!!exporting || !data} className="h-9 gap-1.5 font-semibold">
+            {exporting === "detailed" ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+            Detailed CSV
           </Button>
         </div>
       </div>

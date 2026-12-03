@@ -2,7 +2,8 @@
 
 import React, { useEffect, useState, useMemo } from "react";
 import Link from "next/link";
-import { CalendarRange, Clock3, Zap, RefreshCw, ChevronRight, ChevronDown, Layers, Server, Plus, X } from "lucide-react";
+import { CalendarRange, Clock3, Zap, RefreshCw, ChevronRight, ChevronDown, Layers, Server, Plus, X, FileDown, FileText, Info } from "lucide-react";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { LoadingChart } from "@/components/charts";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { fmtCurrency, fmtDateTime } from "@/lib/format";
+import { fmtCurrency, fmtDateTime, fmtHourly } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -43,12 +44,25 @@ interface EventCostAnalysis {
   preBufferHours: number;
   postBufferHours: number;
   totalCostUsd: number;
+  incrementalCostUsd?: number;
+  baselineCostUsd?: number;
+  hourlyScaledUsd?: number;
+  hourlyIncrementalUsd?: number;
+  hourlyMeanUsd?: number;
+  baselineInstances?: number;
+  scaledInstances?: number;
+  incrementalInstances?: number;
+  ratePerInstanceUsd?: number;
+  completed?: boolean;
   mapped?: boolean;
   mappedAssetsCount?: number;
   monthlyFleetSpend?: number;
-  costSource?: "customer-assets" | "unmapped" | "window-empty";
-  servicesBreakdown: Array<{ service: string; costUsd: number; sharePct: number; assetCount?: number }>;
-  mappedAssets?: Array<{ name: string; resourceId: string; service: string; region: string; resourceType: string; spend: number }>;
+  monthHours?: number;
+  windowHours?: number;
+  hourlyBaselineUsd?: number;
+  costSource?: "ledger-measured" | "no-ledger" | "unmapped" | "customer-assets" | "window-empty" | "fleet-estimated";
+  servicesBreakdown: Array<{ service: string; costUsd: number; sharePct: number; monthlyUsd?: number; hourlyUsd?: number; windowUsd?: number; assetCount?: number }>;
+  mappedAssets?: Array<{ name: string; resourceId: string; service: string; region: string; resourceType: string; spend: number; hourlyUsd?: number; windowUsd?: number }>;
   trafficSource: "newrelic-live" | "clickhouse-ledger" | "estimated";
   customerEndpoints?: number;
   trafficStats: {
@@ -136,6 +150,37 @@ export default function PlannedEventsPage() {
   const [knownCustomers, setKnownCustomers] = useState<Array<{ name: string; aliases: string[] }>>([]);
   const [nrSyncing, setNrSyncing] = useState(false);
   const [nrSyncState, setNrSyncState] = useState<{ rows: number; customers: number; newest: string | null } | null>(null);
+  const [exporting, setExporting] = useState<"csv" | "pdf" | null>(null);
+
+  async function exportPlannedEvents(format: "csv" | "pdf") {
+    setExporting(format);
+    try {
+      const q = new URLSearchParams({ format });
+      if (selectedCustomer !== "all") q.set("customer", selectedCustomer);
+      if (tab) q.set("status", tab);
+      const res = await fetch("/api/calendar/export?" + q.toString());
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error || "Export failed");
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `planned-events-cost-${new Date().toISOString().slice(0, 10)}.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      toast.success(`Exported ${format.toUpperCase()}`, {
+        description: "Includes the current customer/status filter.",
+      });
+    } catch (e: unknown) {
+      toast.error("Export failed", { description: e instanceof Error ? e.message : "Unknown error" });
+    } finally {
+      setExporting(null);
+    }
+  }
 
   useEffect(() => {
     fetch("/api/newrelic/traffic-config")
@@ -516,6 +561,12 @@ export default function PlannedEventsPage() {
           <Button variant="outline" size="sm" onClick={() => setNrDialogOpen(true)} className="gap-2">
             <Zap className="h-4 w-4 text-violet-600" /> New Relic queries
           </Button>
+          <Button variant="outline" size="sm" onClick={() => exportPlannedEvents("csv")} disabled={exporting !== null || loading} className="gap-2">
+            <FileDown className="h-4 w-4 text-emerald-600" /> {exporting === "csv" ? "Exporting…" : "CSV"}
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => exportPlannedEvents("pdf")} disabled={exporting !== null || loading} className="gap-2">
+            <FileText className="h-4 w-4 text-red-600" /> {exporting === "pdf" ? "Exporting…" : "PDF"}
+          </Button>
           {oauth?.connected ? (
             <Button variant="outline" size="sm" onClick={disconnectGoogle} disabled={connecting} className="gap-2">
               Disconnect Calendar
@@ -589,14 +640,14 @@ export default function PlannedEventsPage() {
 
         <Card className="p-3 bg-card flex flex-col justify-between">
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Mapped Window Spend</p>
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Incremental Event Cost</p>
             <p className="text-xl font-bold font-mono text-emerald-600 mt-0.5">
               {fmtCurrency(
-                filteredEvents.reduce((s, e) => s + (analysisMap[e.id]?.totalCostUsd ?? e.windowCostUsd ?? 0), 0)
+                filteredEvents.reduce((s, e) => s + (analysisMap[e.id]?.incrementalCostUsd ?? 0), 0)
               )}
             </p>
           </div>
-          <p className="text-[11px] text-muted-foreground mt-1">Cost Explorer spend in this view.</p>
+          <p className="text-[11px] text-muted-foreground mt-1">Spend above each customer&rsquo;s normal running rate.</p>
         </Card>
       </div>
 
@@ -651,7 +702,7 @@ export default function PlannedEventsPage() {
                     <th className="px-3 py-2">Event</th>
                     <th className="px-3 py-2">Start — End</th>
                     <th className="px-2.5 py-2 text-center">Status</th>
-                    <th className="px-2.5 py-2 text-right">Window Cost</th>
+                    <th className="px-2.5 py-2 text-right">Event Cost</th>
                     <th className="px-2.5 py-2 text-right">Expected</th>
                     <th className="px-2.5 py-2 text-right">Min</th>
                     <th className="px-2.5 py-2 text-right">Avg</th>
@@ -715,10 +766,26 @@ export default function PlannedEventsPage() {
                               {ev.status}
                             </Badge>
                           </td>
-                          <td className="px-2.5 py-1.5 text-right font-mono font-bold text-emerald-600 whitespace-nowrap">
-                            {ev.customer && ev.customer !== "Unmapped"
-                              ? fmtCurrency(analysisMap[ev.id]?.totalCostUsd ?? ev.windowCostUsd ?? 0)
-                              : "—"}
+                          <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
+                            <div className="flex flex-col items-end gap-1">
+                              <span className="font-mono font-bold">
+                                {analysisMap[ev.id]?.costSource === "ledger-measured" ? (
+                                  <span className="text-emerald-600">{fmtCurrency(analysisMap[ev.id]?.incrementalCostUsd ?? 0)}</span>
+                                ) : analysisMap[ev.id]?.costSource === "fleet-estimated" ? (
+                                  <span className="text-amber-600" title="Estimated fleet window cost — no billing data for this period">
+                                    ~{fmtCurrency(analysisMap[ev.id]?.totalCostUsd ?? 0)}
+                                  </span>
+                                ) : "—"}
+                              </span>
+                              {analysisMap[ev.id]?.costSource === "fleet-estimated" && (() => {
+                                const daysSince = (Date.now() - new Date(ev.endsAt).getTime()) / 86400000;
+                                return (
+                                  <Badge variant="outline" className="text-[9px] px-1.5 py-0 bg-amber-50/50 text-amber-700 border-amber-200" title={daysSince > 3 ? "Cost Explorer data was never ingested for this period. Check AWS account / scraper status." : "AWS billing data typically arrives within 24–48 hrs."}>
+                                    {daysSince > 3 ? "Cost data unavailable" : "Billing data pending"}
+                                  </Badge>
+                                );
+                              })()}
+                            </div>
                           </td>
                           <td className="px-2.5 py-1.5 text-right font-mono font-medium text-foreground whitespace-nowrap">
                             {fmtTraffic(ev.expectedTraffic)}
@@ -749,28 +816,139 @@ export default function PlannedEventsPage() {
                                 <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3">
                                   <div>
                                     <h3 className="font-bold text-base flex items-center gap-2">
-                                      Customer spend for <span className="text-primary">[{ev.customer} — {ev.summary}]</span>
+                                      Event cost for <span className="text-primary">[{ev.customer} — {ev.summary}]</span>
                                     </h3>
                                     <p className="text-xs text-muted-foreground">
-                                      Cost Explorer spend on assets mapped to this customer from {fmtDateTime(an?.windowStart || ev.startsAt)} to {fmtDateTime(an?.windowEnd || ev.endsAt)} (event hours plus pre/post buffer).
+                                      Account-wide cost measured from the hourly cost ledger between {fmtDateTime(an?.windowStart || ev.startsAt)} and {fmtDateTime(an?.windowEnd || ev.endsAt)} (event hours plus pre/post buffer).
+                                      Incremental cost is the spend above the account&rsquo;s normal running rate &mdash; the same window you see in the Cost Explorer&rsquo;s default &ldquo;All customers&rdquo; view.
                                     </p>
                                   </div>
                                   <div className="text-right">
-                                    <span className="text-xs text-muted-foreground block">Buffered window cost</span>
-                                    <span className="text-xl font-bold font-mono text-emerald-600">
-                                      {analyzingId === ev.id
-                                        ? "Analyzing..."
-                                        : ev.customer === "Unmapped"
-                                          ? "Unmapped"
-                                          : fmtCurrency(an?.totalCostUsd ?? ev.windowCostUsd ?? 0)}
+                                    <span className="text-xs text-muted-foreground flex items-center justify-end gap-1">
+                                      {an?.costSource === "fleet-estimated" ? "Est. fleet window cost" : "Incremental event cost"}
+                                      <Tooltip>
+                                        <TooltipTrigger asChild>
+                                          <Info className="h-3 w-3 cursor-help shrink-0" />
+                                        </TooltipTrigger>
+                                        <TooltipContent side="left" className="max-w-sm text-xs space-y-2 text-left leading-relaxed">
+                                          {an?.costSource === "ledger-measured" ? (
+                                            <>
+                                              <p className="font-semibold text-white">Measured from billing ledger</p>
+                                              <p className="text-blue-100">Hourly spend above the account&rsquo;s normal run-rate across the event window (event duration + pre/post buffers).</p>
+                                              <p className="font-mono text-[10px] text-blue-200 bg-white/10 rounded px-2 py-1.5 leading-5">
+                                                baseline = median $/hr over 14 days before event<br/>
+                                                incremental = &Sigma; max(0, hourly_cost &minus; baseline)
+                                              </p>
+                                            </>
+                                          ) : an?.costSource === "fleet-estimated" ? (
+                                            <>
+                                              <p className="font-semibold text-white">Estimated fleet window cost</p>
+                                              <p className="text-blue-100">Billing data not yet ingested for this period. Shows what the fleet costs to run during this window at its normal rate.</p>
+                                              <p className="font-mono text-[10px] text-blue-200 bg-white/10 rounded px-2 py-1.5 leading-5">
+                                                hourly_rate  = fleet_monthly / month_hours<br/>
+                                                window_cost  = hourly_rate &times; window_hours
+                                              </p>
+                                              {(an.hourlyBaselineUsd ?? 0) > 0 ? (
+                                                <p className="font-mono text-[10px] text-amber-300 bg-white/10 rounded px-2 py-1">
+                                                  {fmtCurrency(an.hourlyBaselineUsd ?? 0)}/hr &times; {an.windowHours}h = {fmtCurrency(an.totalCostUsd ?? 0)}
+                                                </p>
+                                              ) : null}
+                                            </>
+                                          ) : (
+                                            <p className="text-blue-100">No billing data for this window. Will appear once Cost Explorer data covers these hours.</p>
+                                          )}
+                                        </TooltipContent>
+                                      </Tooltip>
                                     </span>
+                                    <span className={cn("text-xl font-bold font-mono", an?.costSource === "fleet-estimated" ? "text-amber-600" : "text-emerald-600")}>
+                                      {analyzingId === ev.id ? "Analyzing..." : an?.costSource === "fleet-estimated"
+                                        ? "~" + fmtCurrency(an?.totalCostUsd ?? 0)
+                                        : fmtCurrency(an?.incrementalCostUsd ?? 0)}
+                                    </span>
+                                    {/* Per-hour sum above baseline. Hours below baseline clamp to $0, so this
+                                        can exceed (total − baseline×hours) when quiet pre-buffer hours are included. */}
+                                    {an && an.costSource === "ledger-measured" ? (
+                                      <span className="text-[10px] text-muted-foreground block font-mono">
+                                        &Sigma; max(0, hourly &minus; {fmtCurrency(an.hourlyBaselineUsd ?? 0)}/hr) over {an.windowHours}h
+                                      </span>
+                                    ) : null}
                                   </div>
                                 </div>
+
+                                {/* Baseline + incremental = total, and the total is the Cost Explorer figure. */}
+                                {an && an.costSource === "ledger-measured" ? (
+                                  <div className="grid gap-2 sm:grid-cols-3">
+                                    <div className="rounded-lg border bg-background px-3 py-2">
+                                      <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                                        Baseline capacity
+                                      </div>
+                                      <div className="font-mono text-sm font-semibold">
+                                        {fmtCurrency(an.hourlyBaselineUsd ?? 0)}/hr
+                                      </div>
+                                      {an.ratePerInstanceUsd ? (
+                                        <div className="text-[10px] text-muted-foreground font-mono">
+                                          ≈ {an.baselineInstances ?? 0} instance-equivalents
+                                        </div>
+                                      ) : null}
+                                    </div>
+                                    <div className="rounded-lg border bg-background px-3 py-2">
+                                      <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                                        Scaled capacity (peak)
+                                      </div>
+                                      <div className="font-mono text-sm font-semibold">
+                                        {fmtCurrency(an.hourlyScaledUsd ?? 0)}/hr
+                                      </div>
+                                      {an.ratePerInstanceUsd ? (
+                                        <div className="text-[10px] text-muted-foreground font-mono">
+                                          ≈ {an.scaledInstances ?? 0} instance-equivalents
+                                        </div>
+                                      ) : null}
+                                    </div>
+                                    <div className="rounded-lg border bg-background px-3 py-2">
+                                      <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                                        Window total (ties to Cost Explorer)
+                                      </div>
+                                      <div className="font-mono text-sm font-semibold">
+                                        {fmtCurrency(an.totalCostUsd)}
+                                      </div>
+                                      <div className="text-[10px] text-muted-foreground font-mono">
+                                        {fmtCurrency(an.baselineCostUsd ?? 0)} baseline + {fmtCurrency(an.incrementalCostUsd ?? 0)}{" "}
+                                        incremental
+                                      </div>
+                                    </div>
+                                  </div>
+                                ) : null}
+
+                                {an && an.costSource === "no-ledger" ? (
+                                  <div className="rounded-lg border border-dashed bg-background px-3 py-2 text-xs text-muted-foreground">
+                                    No cost ledger coverage for this window yet, so the cost is not estimated. It will appear
+                                    once the billing data for this period has been ingested.
+                                  </div>
+                                ) : null}
+
+                                {an && an.costSource === "fleet-estimated" ? (
+                                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 space-y-1">
+                                    <div className="font-medium">Estimated from fleet spend — billing data not yet ingested for this period</div>
+                                    <div className="font-mono text-amber-700">
+                                      {fmtCurrency(an.hourlyBaselineUsd ?? 0)}/hr fleet rate &times; {an.windowHours}h window
+                                      {(an.trafficStats?.expected ?? 0) > 0
+                                        ? ` + traffic boost (${Math.round(Math.max(1, 1 + (an.trafficStats.expected / 150000) * 0.4) * 100 - 100)}%)`
+                                        : ""}
+                                    </div>
+                                  </div>
+                                ) : null}
+
+                                {an && an.completed === false ? (
+                                  <div className="rounded-lg border border-dashed bg-background px-3 py-2 text-xs text-muted-foreground">
+                                    This event has not finished yet. Cost is measured from the ledger once the window
+                                    closes, so nothing is shown in the meantime.
+                                  </div>
+                                ) : null}
 
                                 {/* Per-event analysis window */}
                                 <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-background px-3 py-2.5">
                                   <Clock3 className="h-4 w-4 text-primary" />
-                                  <span className="text-xs font-medium">This event's window:</span>
+                                  <span className="text-xs font-medium">This event&apos;s window:</span>
                                   <span className="text-xs text-muted-foreground">pre-buffer</span>
                                   <input
                                     type="number"
@@ -857,7 +1035,7 @@ export default function PlannedEventsPage() {
                                             {an.mappedAssetsCount} mapped asset{an.mappedAssetsCount > 1 ? "s" : ""}
                                           </Badge>
                                           <span className="text-muted-foreground">
-                                            ({fmtCurrency(an.monthlyFleetSpend)}/mo fleet run rate)
+                                            ({fmtCurrency(an.monthlyFleetSpend ?? 0)}/mo fleet run rate)
                                           </span>
                                         </div>
                                         <Link
@@ -892,6 +1070,12 @@ export default function PlannedEventsPage() {
                                               </span>
                                             ) : null}
                                           </div>
+                                          {sb.hourlyUsd != null ? (
+                                            <p className="text-[10px] font-mono text-muted-foreground">
+                                              {fmtHourly(sb.hourlyUsd)}/hr · {fmtCurrency(sb.monthlyUsd ?? 0)}/mo
+                                              {an?.windowHours ? ` · over ${an.windowHours}h` : ""}
+                                            </p>
+                                          ) : null}
                                           <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                                             <div
                                               className="h-full bg-primary rounded-full transition-all"
@@ -910,11 +1094,15 @@ export default function PlannedEventsPage() {
                                             <Server className="h-3.5 w-3.5 text-primary" />
                                             <span>
                                               Mapped Assets for {ev.customer} ({an.mappedAssets.length}
-                                              {an.mappedAssetsCount > an.mappedAssets.length
+                                              {(an.mappedAssetsCount ?? 0) > an.mappedAssets.length
                                                 ? ` of ${an.mappedAssetsCount}`
                                                 : ""}
                                               ):
                                             </span>
+                                          </span>
+                                          <span className="flex items-center gap-3 shrink-0 font-mono text-[10px] uppercase tracking-wide text-muted-foreground">
+                                            <span className="w-[5.5rem] text-right">$ / hour</span>
+                                            <span className="w-[6rem] text-right">$ / month</span>
                                           </span>
                                         </div>
                                         <div className="max-h-48 overflow-y-auto space-y-1 text-[11px] font-mono">
@@ -936,7 +1124,10 @@ export default function PlannedEventsPage() {
                                                 <span>{asset.service}</span>
                                                 <span>{asset.resourceType}</span>
                                                 <span>{asset.region}</span>
-                                                <span className="font-semibold text-foreground">
+                                                <span className="tabular-nums w-[5.5rem] text-right">
+                                                  {fmtHourly(asset.hourlyUsd)}/hr
+                                                </span>
+                                                <span className="tabular-nums w-[6rem] text-right">
                                                   {fmtCurrency(asset.spend)}/mo
                                                 </span>
                                               </div>

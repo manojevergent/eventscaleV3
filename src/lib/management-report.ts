@@ -87,7 +87,7 @@ export async function buildManagementReport(year?: number): Promise<ManagementRe
         a.region AS region,
         a.service AS service,
         if(c.name != '', c.name, '') AS customer,
-        sum(a.est_monthly_cost) AS weight
+        sum(a.est_monthly_cost * l.share) AS weight
       FROM eventscale.infra_assets a FINAL
       LEFT JOIN eventscale.customer_asset_links l FINAL ON a.id = l.asset_id AND l.unlinked = 0
       LEFT JOIN eventscale.customers c FINAL ON l.customer_id = c.id
@@ -275,33 +275,87 @@ export async function buildManagementReport(year?: number): Promise<ManagementRe
 // CSV export (Excel-compatible: UTF-8 BOM, comma separated, "-" for zeros)
 // ---------------------------------------------------------------------------
 
-export function managementReportToCsv(report: ManagementReport): string {
-  // Plain integers (no thousands separators) so Excel parses each cell as a
-  // number rather than splitting on the comma.
-  const num = (v: number): string => (v ? String(Math.round(v)) : "-");
-  const lines: string[] = [];
+const num = (v: number): string => (v ? String(Math.round(v)) : "-");
 
+function csvFooter(report: ManagementReport): string[] {
+  return [
+    "",
+    `"Accuracy check: ledger total",,,,,,,,,${report.totals.ledgerTotal.toFixed(2)}`,
+    `"Reconciliation delta (must be 0)",,,,,,,,,${report.totals.delta.toFixed(2)}`,
+  ];
+}
+
+/** Detailed: one row per customer × region. */
+export function managementReportToCsv(report: ManagementReport): string {
+  const lines: string[] = [];
   lines.push(`Management Cost Report ${report.year}`);
   lines.push(`Generated,${new Date(report.generatedAt).toISOString()}`);
   lines.push("");
-
   const header = ["Customer", "Region", ...report.months.map((m) => m.label), `Total ${report.year}`, "Notes"];
   lines.push(header.join(","));
-
   for (const r of report.rows) {
-    const cells = [
+    lines.push([
       `"${r.customer}"`,
       `"${r.regionLabel || r.region}"`,
       ...r.values.map(num),
       num(r.total),
       `"${r.note || ""}"`,
-    ];
-    lines.push(cells.join(","));
+    ].join(","));
+  }
+  lines.push(...csvFooter(report));
+  return lines.join("\r\n");
+}
+
+/** Summary: one row per customer (all regions consolidated). */
+export function managementReportToSummaryCsv(report: ManagementReport): string {
+  const lines: string[] = [];
+  lines.push(`Management Cost Report ${report.year} — Summary (all regions consolidated)`);
+  lines.push(`Generated,${new Date(report.generatedAt).toISOString()}`);
+  lines.push("");
+  const header = ["Customer", ...report.months.map((m) => m.label), `Total ${report.year}`, "Notes"];
+  lines.push(header.join(","));
+
+  // Consolidate customer rows by name across all regions
+  const byCustomer = new Map<string, { values: number[]; note?: string }>();
+  for (const r of report.rows) {
+    if (r.kind === "total") continue;
+    const key = r.kind === "no-event" ? "__no-event__" : r.kind === "optimization" ? "__optimization__" : r.customer;
+    const existing = byCustomer.get(key);
+    if (existing) {
+      for (let i = 0; i < 12; i++) existing.values[i] += r.values[i];
+    } else {
+      byCustomer.set(key, { values: [...r.values], note: r.note });
+    }
   }
 
-  lines.push("");
-  lines.push(`"Accuracy check: ledger total",,,,,,,,,${report.totals.ledgerTotal.toFixed(2)}`);
-  lines.push(`"Reconciliation delta (must be 0)",,,,,,,,,${report.totals.delta.toFixed(2)}`);
+  // Customer rows sorted by total desc
+  const customerEntries = Array.from(byCustomer.entries())
+    .filter(([k]) => k !== "__no-event__" && k !== "__optimization__")
+    .map(([customer, d]) => ({ customer, ...d, total: d.values.reduce((a, b) => a + b, 0) }))
+    .sort((a, b) => b.total - a.total);
 
+  for (const r of customerEntries) {
+    lines.push([`"${r.customer}"`, ...r.values.map(num), num(r.total), `""`].join(","));
+  }
+
+  const noEvent = byCustomer.get("__no-event__");
+  if (noEvent) {
+    const total = noEvent.values.reduce((a, b) => a + b, 0);
+    lines.push([`"No Event"`, ...noEvent.values.map(num), num(total), `"${noEvent.note || ""}"`].join(","));
+  }
+
+  const opt = byCustomer.get("__optimization__");
+  if (opt) {
+    const total = opt.values.reduce((a, b) => a + b, 0);
+    lines.push([`"Optimization"`, ...opt.values.map(num), num(total), `"Identified savings (informational)"`].join(","));
+  }
+
+  // Total row
+  const totalRow = report.rows.find((r) => r.kind === "total");
+  if (totalRow) {
+    lines.push([`"Total"`, ...totalRow.values.map(num), num(totalRow.total), `""`].join(","));
+  }
+
+  lines.push(...csvFooter(report));
   return lines.join("\r\n");
 }

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireRole, auditLog } from "@/lib/guard";
-import { buildManagementReport, managementReportToCsv } from "@/lib/management-report";
+import { buildManagementReport, managementReportToCsv, managementReportToSummaryCsv } from "@/lib/management-report";
 import { cachedJson } from "@/lib/http-cache";
 
 // GET /api/reports/management?year=2026[&format=csv]
@@ -29,6 +29,14 @@ export async function GET(request: NextRequest) {
         headers: {
           "Content-Type": "text/csv; charset=utf-8",
           "Content-Disposition": `attachment; filename="management-cost-report-${report.year}.csv"`,
+        },
+      });
+    }
+    if (sp.get("format") === "csv-summary") {
+      return new NextResponse("\uFEFF" + managementReportToSummaryCsv(report), {
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="management-cost-report-${report.year}-summary.csv"`,
         },
       });
     }
