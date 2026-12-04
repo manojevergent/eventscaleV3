@@ -2,6 +2,11 @@ import { clickhouse } from "@/lib/clickhouse";
 
 const STATEMENTS = [
   `ALTER TABLE eventscale.provider_accounts MODIFY COLUMN provider String`,
+  // Security audit follow-up: reset tokens and outbound email bodies (which
+  // can contain those same reset links) were retained forever. Purge both
+  // well after any realistic use, not "never."
+  `ALTER TABLE eventscale.password_resets MODIFY TTL expires_at + INTERVAL 7 DAY`,
+  `ALTER TABLE eventscale.email_outbox MODIFY TTL created_at + INTERVAL 90 DAY`,
   `CREATE TABLE IF NOT EXISTS eventscale.focus_line_items (
       charge_period_start DateTime('UTC'),
       charge_period_end DateTime('UTC'),
@@ -27,15 +32,20 @@ const STATEMENTS = [
       created_at DateTime('UTC')
     ) ENGINE = ReplacingMergeTree(created_at)
     ORDER BY id`,
+  // One row per (asset, customer): shared ASGs serve several customers, and
+  // `share` splits the asset's cost between them so per-customer spend sums
+  // back to the real bill instead of multiplying it.
   `CREATE TABLE IF NOT EXISTS eventscale.customer_asset_links (
       asset_id String,
       customer_id String DEFAULT '',
       source LowCardinality(String),
       matched_on String DEFAULT '',
+      share Float64 DEFAULT 1,
       unlinked UInt8 DEFAULT 0,
       updated_at DateTime('UTC')
     ) ENGINE = ReplacingMergeTree(updated_at)
-    ORDER BY asset_id`,
+    ORDER BY (asset_id, customer_id)`,
+  `ALTER TABLE eventscale.customer_asset_links ADD COLUMN IF NOT EXISTS share Float64 DEFAULT 1`,
   `CREATE TABLE IF NOT EXISTS eventscale.invites (
       token String,
       email String,
@@ -152,7 +162,51 @@ const STATEMENTS = [
       generated_at DateTime('UTC')
     ) ENGINE = ReplacingMergeTree(generated_at)
     ORDER BY id`,
+  `CREATE TABLE IF NOT EXISTS eventscale.app_settings (
+      key String,
+      value String,
+      updated_at DateTime('UTC') DEFAULT now()
+    ) ENGINE = ReplacingMergeTree(updated_at)
+    ORDER BY key`,
+  `ALTER TABLE eventscale.google_calendar_events ADD COLUMN IF NOT EXISTS manual_baseline_daily_usd Nullable(Float64) DEFAULT NULL`,
 ];
+
+// customer_asset_links was keyed on asset_id alone, which allowed only one
+// customer per asset. Shared ASGs need one row per (asset, customer), and
+// ClickHouse cannot add an existing column to a sorting key — so rebuild the
+// table once. No-ops after the sorting key is already correct.
+async function migrateLinksToCompositeKey(): Promise<void> {
+  const res = await clickhouse.query({
+    query: `SELECT sorting_key FROM system.tables WHERE database = 'eventscale' AND name = 'customer_asset_links'`,
+    format: "JSONEachRow",
+  });
+  const rows = (await res.json()) as Array<{ sorting_key: string }>;
+  if (!rows.length || rows[0].sorting_key.includes("customer_id")) return;
+
+  await clickhouse.command({ query: `DROP TABLE IF EXISTS eventscale.customer_asset_links_v2` });
+  await clickhouse.command({
+    query: `CREATE TABLE eventscale.customer_asset_links_v2 (
+        asset_id String,
+        customer_id String DEFAULT '',
+        source LowCardinality(String),
+        matched_on String DEFAULT '',
+        share Float64 DEFAULT 1,
+        unlinked UInt8 DEFAULT 0,
+        updated_at DateTime('UTC')
+      ) ENGINE = ReplacingMergeTree(updated_at)
+      ORDER BY (asset_id, customer_id)`,
+  });
+  await clickhouse.command({
+    query: `INSERT INTO eventscale.customer_asset_links_v2
+      SELECT asset_id, customer_id, source, matched_on, share, unlinked, updated_at
+      FROM eventscale.customer_asset_links FINAL`,
+  });
+  await clickhouse.command({
+    query: `EXCHANGE TABLES eventscale.customer_asset_links AND eventscale.customer_asset_links_v2`,
+  });
+  await clickhouse.command({ query: `DROP TABLE eventscale.customer_asset_links_v2` });
+  console.log("[schema] customer_asset_links rebuilt with (asset_id, customer_id) key");
+}
 
 let ready: Promise<void> | null = null;
 
@@ -168,6 +222,11 @@ export async function ensureSchema(): Promise<void> {
           console.warn("[schema]", msg.slice(0, 240));
         }
       }
+    }
+    try {
+      await migrateLinksToCompositeKey();
+    } catch (err) {
+      console.warn("[schema] link key migration failed:", String(err).slice(0, 240));
     }
   })();
   return ready;

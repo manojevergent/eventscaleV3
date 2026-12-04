@@ -39,7 +39,7 @@ export async function listCustomerStats(): Promise<CustomerStats[]> {
           c.name AS name,
           any(a.region) AS region,
           count(DISTINCT a.id) AS asset_count,
-          sum(a.est_monthly_cost) AS est_monthly_cost
+          sum(a.est_monthly_cost * l.share) AS est_monthly_cost
         FROM eventscale.customers c FINAL
         LEFT JOIN eventscale.customer_asset_links l FINAL ON c.id = l.customer_id AND l.unlinked = 0
         LEFT JOIN eventscale.infra_assets a FINAL ON l.asset_id = a.id
@@ -122,7 +122,7 @@ export async function getCustomerDetail(name: string) {
       query: `SELECT 
           c.name AS name,
           any(a.region) AS region,
-          sum(a.est_monthly_cost) AS est_monthly_cost
+          sum(a.est_monthly_cost * l.share) AS est_monthly_cost
         FROM eventscale.customers c FINAL
         LEFT JOIN eventscale.customer_asset_links l FINAL ON c.id = l.customer_id AND l.unlinked = 0
         LEFT JOIN eventscale.infra_assets a FINAL ON l.asset_id = a.id

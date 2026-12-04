@@ -14,9 +14,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       credentials: {
         username: { label: "Username", type: "text", placeholder: "admin" },
         password: { label: "Password", type: "password" },
+        code: { label: "Authenticator code", type: "text" },
       },
       async authorize(credentials) {
         const { findUserByName, verifyPassword } = await import("@/lib/users");
+        const { verifyUserTotp } = await import("@/lib/mfa");
         const raw = credentials as Record<string, unknown> | undefined;
         const username = String(raw?.username ?? raw?.email ?? raw?.name ?? "").trim();
         const password = String(raw?.password ?? "");
@@ -24,6 +26,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         if (!user) return null;
         const ok = await verifyPassword(password, user.passwordHash);
         if (!ok) return null;
+        // No-op when MFA isn't enabled for this user; required + verified
+        // otherwise. Same generic failure as a wrong password either way —
+        // don't leak which factor failed.
+        const mfaOk = await verifyUserTotp(user.id, String(raw?.code ?? ""));
+        if (!mfaOk) return null;
         return {
           id: user.id,
           name: user.name,

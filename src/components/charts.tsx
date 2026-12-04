@@ -453,6 +453,7 @@ export function ScatterQuadrant({
   nameKey = "name",
   height = 300,
   format,
+  showBands = true,
 }: {
   data: Array<Record<string, number | string | undefined>>;
   costKey?: string;
@@ -460,45 +461,60 @@ export function ScatterQuadrant({
   nameKey?: string;
   height?: number;
   format?: (v: number) => string;
+  // When utilization isn't real telemetry (e.g. no CloudWatch data ingested
+  // yet), every point would land in the same spot and get colored "idle" —
+  // set false to plot cost alone with neutral bubbles instead.
+  showBands?: boolean;
 }) {
   if (!data?.length) return <EmptyChart height={height} />;
   const W = 100;
   const H = 100;
   const maxCost = Math.max(...data.map((d) => Number(d[costKey]) || 0)) || 1;
-  const pts: Array<Record<string, number | string | undefined> & { x: number; y: number; band: string }> = data.map((d) => {
-    const x = Math.min(97, Math.max(3, Number(d[utilKey]) || 0));
+  const pts: Array<Record<string, number | string | undefined> & { x: number; y: number; band: string }> = data.map((d, i) => {
+    const x = showBands ? Math.min(97, Math.max(3, Number(d[utilKey]) || 0)) : 4 + ((i + 1) / (data.length + 1)) * 93;
     const y = H - 4 - (Math.min(Number(d[costKey]) || 0, maxCost) / maxCost) * (H - 16);
     const u = Number(d[utilKey]) || 0;
-    const band = u < 20 ? "idle" : u < 45 ? "watch" : "healthy";
+    const band = !showBands ? "healthy" : u < 20 ? "idle" : u < 45 ? "watch" : "healthy";
     return { ...d, x, y, band };
   });
   return (
     <div>
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="h-auto w-full" style={{ maxHeight: height }}>
-        <rect x="0" y="0" width="20" height={H} fill="rgba(220,38,38,0.07)" />
-        <rect x="20" y="0" width="25" height={H} fill="rgba(217,119,6,0.07)" />
-        <rect x="45" y="0" width="55" height={H} fill="rgba(5,150,105,0.05)" />
-        <line x1="20" y1="0" x2="20" y2={H} stroke="hsl(var(--border))" strokeDasharray="3 3" />
-        <line x1="45" y1="0" x2="45" y2={H} stroke="hsl(var(--border))" strokeDasharray="3 3" />
+        {showBands ? (
+          <>
+            <rect x="0" y="0" width="20" height={H} fill="rgba(220,38,38,0.07)" />
+            <rect x="20" y="0" width="25" height={H} fill="rgba(217,119,6,0.07)" />
+            <rect x="45" y="0" width="55" height={H} fill="rgba(5,150,105,0.05)" />
+            <line x1="20" y1="0" x2="20" y2={H} stroke="hsl(var(--border))" strokeDasharray="3 3" />
+            <line x1="45" y1="0" x2="45" y2={H} stroke="hsl(var(--border))" strokeDasharray="3 3" />
+          </>
+        ) : null}
         {pts.map((p, i) => (
           <circle
             key={i}
             cx={p.x}
             cy={p.y}
             r={Math.max(1.2, Math.min(6, (Number(p[costKey]) / maxCost) * 6))}
-            fill={p.band === "idle" ? "#dc2626" : p.band === "watch" ? "#d97706" : "#059669"}
+            fill={p.band === "idle" ? "#dc2626" : p.band === "watch" ? "#d97706" : showBands ? "#059669" : "#2563eb"}
             opacity={0.75}
           >
             <title>
-              {p[nameKey]} · {format ? format(Number(p[costKey])) : p[costKey]} · {p[utilKey]}%
+              {p[nameKey]} · {format ? format(Number(p[costKey])) : p[costKey]}
+              {showBands ? ` · ${p[utilKey]}%` : ""}
             </title>
           </circle>
         ))}
       </svg>
       <div className="flex justify-between px-2 pt-1 text-[10px] text-muted-foreground">
-        <span className="text-red-600">idle (&lt;20% util)</span>
-        <span className="text-amber-600">watch (&lt;45%)</span>
-        <span className="text-emerald-600">healthy</span>
+        {showBands ? (
+          <>
+            <span className="text-red-600">idle (&lt;20% util)</span>
+            <span className="text-amber-600">watch (&lt;45%)</span>
+            <span className="text-emerald-600">healthy</span>
+          </>
+        ) : (
+          <span>sorted by 30d cost · utilization axis unavailable</span>
+        )}
       </div>
     </div>
   );

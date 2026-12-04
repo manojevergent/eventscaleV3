@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { capacityFleet } from "@/lib/capacity";
+import { requireRole } from "@/lib/guard";
 
 export async function GET(request: NextRequest) {
+  const guard = await requireRole(request, "read.capacity");
+  if (guard.denied) return guard.denied;
   const region = request.nextUrl.searchParams.get("region") || undefined;
   try {
     const fleet = await capacityFleet();

@@ -3,6 +3,7 @@
 
 import { genGcpAssets, MockAsset } from "@/lib/mock";
 import type { GoogleAuth } from "googleapis-common";
+import { hoursInMonth } from "@/lib/instance-catalog";
 
 export interface GcpConfig {
   demo?: boolean;
@@ -50,7 +51,7 @@ export async function scrapeGcp(config: GcpConfig): Promise<MockAsset[]> {
         const instances = await compute.instances.list({ project: config.projectId!, zone });
         (instances.data.items || []).forEach((i) => {
           const name = i.name!;
-          push("Compute Engine", zone, name, name, i.machineType?.split("/").pop() || "instance", { status: i.status, tags: i.labels || {} }, 0.05 * 730);
+          push("Compute Engine", zone, name, name, i.machineType?.split("/").pop() || "instance", { status: i.status, tags: i.labels || {} }, 0.05 * hoursInMonth());
         });
       } catch {}
     }
@@ -59,7 +60,7 @@ export async function scrapeGcp(config: GcpConfig): Promise<MockAsset[]> {
       const storage = google.storage({ version: "v1", auth: authClient });
       const buckets = await storage.buckets.list({ project: config.projectId! });
       (buckets.data.items || []).forEach((b) =>
-        push("Cloud Storage", "multi-region", b.name!, b.name!, "Bucket", {}, 0.03 * 730)
+        push("Cloud Storage", "multi-region", b.name!, b.name!, "Bucket", {}, 0.03 * hoursInMonth())
       );
       void compute;
     } catch {}
@@ -67,7 +68,7 @@ export async function scrapeGcp(config: GcpConfig): Promise<MockAsset[]> {
       const sqladmin = google.sqladmin({ version: "v1beta4", auth: authClient });
       const dbs = await sqladmin.instances.list({ project: config.projectId! });
       (dbs.data.items || []).forEach((d) =>
-        push("Cloud SQL", d.region || "us-central1", d.name!, d.name!, d.databaseVersion || "SQL", { tier: d.settings?.tier }, 0.12 * 730)
+        push("Cloud SQL", d.region || "us-central1", d.name!, d.name!, d.databaseVersion || "SQL", { tier: d.settings?.tier }, 0.12 * hoursInMonth())
       );
     } catch {}
   } catch (err) {

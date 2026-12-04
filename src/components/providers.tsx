@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { SessionProvider } from "next-auth/react";
 import { Toaster } from "sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ReactNode } from "react";
 
 type Theme = "dark" | "light" | "system";
@@ -78,8 +79,10 @@ export function Providers({ children }: { children: ReactNode }) {
   return (
     <SessionProvider>
       <ThemeProvider defaultTheme="system">
-        {children}
-        <Toaster richColors position="top-right" closeButton />
+        <TooltipProvider delayDuration={300}>
+          {children}
+          <Toaster richColors position="top-right" closeButton />
+        </TooltipProvider>
       </ThemeProvider>
     </SessionProvider>
   );

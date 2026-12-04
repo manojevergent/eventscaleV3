@@ -24,6 +24,16 @@ export function fmtCurrencyCompact(n: number): string {
   return currencyCompactFmt.format(n);
 }
 
+// Hourly rates are small enough that 2 decimals lose the signal — a $0.0104/hr
+// t3.micro and a $0.0052/hr alarm both render as "$0.01". Widen the precision
+// for sub-dollar rates only, so fleet-level figures stay readable.
+export function fmtHourly(n: number | null | undefined): string {
+  const v = Number(n) || 0;
+  if (v === 0) return "$0";
+  const digits = Math.abs(v) >= 100 ? 2 : Math.abs(v) >= 1 ? 3 : 4;
+  return "$" + v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
 export function fmtNumber(n: number): string {
   return new Intl.NumberFormat("en-US").format(Math.round(n));
 }

@@ -2,8 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { listAssets } from "@/lib/accounts";
 import { hourlyResourceCost } from "@/lib/mock";
 import { isMockEnabled } from "@/lib/mock-mode";
+import { hoursInMonth } from "@/lib/instance-catalog";
+import { requireRole } from "@/lib/guard";
 
 export async function GET(request: NextRequest) {
+  const guard = await requireRole(request, "read.cost");
+  if (guard.denied) return guard.denied;
   const sp = request.nextUrl.searchParams;
   const accountId = sp.get("accountId") || undefined;
   const service = sp.get("service") || undefined;
@@ -24,7 +28,7 @@ export async function GET(request: NextRequest) {
   const nowHour = Math.floor(Date.now() / 3600000);
   const resources = assets.map((a) => {
     const monthly = isMockEnabled() && !a.est_monthly_cost ? seededFallback(a.resource_id) : Number(a.est_monthly_cost) || 0;
-    const hourlyAvg = monthly / 730;
+    const hourlyAvg = monthly / hoursInMonth();
     const points = [];
     let total = 0;
     for (let h = hours - 1; h >= 0; h--) {

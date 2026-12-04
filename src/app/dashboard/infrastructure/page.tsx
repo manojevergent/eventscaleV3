@@ -12,6 +12,7 @@ import { MetricCard } from "@/components/metric-card";
 import { BarsChart, DonutChart, LoadingChart } from "@/components/charts";
 import { fmtCurrency, fmtCurrencyCompact, fmtDateTime } from "@/lib/format";
 import { useSelectedAccount } from "@/lib/use-account";
+import { cn } from "@/lib/utils";
 
 interface Asset {
   id: string;
@@ -96,9 +97,14 @@ export default function InfrastructurePage() {
       const json = await res.json();
       if (!json.ok) throw new Error(json.error || "Scan failed");
       const s = json.summary || (json.results || [])[0];
-      toast.success("Scan complete", {
-        description: s ? `${s.assets} assets discovered across ${s.services} services` : "Scan complete",
-      });
+      const costErr = s?.costError as string | undefined;
+      if (costErr) {
+        toast.warning("Cost sync failed", { description: costErr, duration: 10000 });
+      } else {
+        toast.success("Scan complete", {
+          description: s ? `${s.assets} assets discovered across ${s.services} services` : "Scan complete",
+        });
+      }
       load();
     } catch (e: unknown) {
       toast.error("Scan failed", { description: e instanceof Error ? e.message : "Unknown error" });

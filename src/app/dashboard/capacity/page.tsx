@@ -16,6 +16,7 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { MetricCard } from "@/components/metric-card";
 import { BarsChart, LoadingChart, TrendChart } from "@/components/charts";
 import { fmtCurrency } from "@/lib/format";
@@ -278,7 +279,36 @@ export default function CapacityPage() {
                       <UtilBar value={a.utilization} />
                     </td>
                     <td className="px-4 py-2 text-right font-semibold">{Math.round(a.headroom)}%</td>
-                    <td className="px-4 py-2 text-right font-semibold text-red-600">{Math.round(a.peak30d)}%</td>
+                    <td className="px-4 py-2 text-right font-semibold text-red-600">
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span className="cursor-help underline decoration-dotted decoration-red-400">
+                            {Math.round(a.peak30d)}%
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent side="left" className="max-w-xs text-xs space-y-2 text-left bg-slate-900 border-slate-700">
+                          <p className="font-semibold text-white">Peak 30-day projection</p>
+                          <p className="text-slate-300">Highest projected utilization in the next 30 days, based on current load + event demand in this region.</p>
+                          <div className="font-mono text-[10px] rounded bg-white/10 px-2 py-1.5 space-y-0.5 text-slate-200">
+                            <div>Current utilization : {a.utilization}%{a.utilization === 0 ? " ⚠" : ""}</div>
+                            <div>+ Event load        : +{Math.max(0, Math.round(a.peak30d - a.utilization))}%</div>
+                            <div className="border-t border-white/20 mt-0.5 pt-0.5 font-bold text-white">= Peak 30d          : {Math.round(a.peak30d)}%</div>
+                          </div>
+                          {(a.events ?? []).length > 0 && (
+                            <div className="text-[10px] text-slate-300">
+                              <p className="font-semibold text-slate-200 mb-0.5">Upcoming events in {a.region}:</p>
+                              {(a.events ?? []).slice(0, 3).map((e: string, i: number) => (
+                                <p key={i} className="truncate">· {e}</p>
+                              ))}
+                              {(a.events ?? []).length > 3 && <p className="text-slate-400">+{(a.events ?? []).length - 3} more</p>}
+                            </div>
+                          )}
+                          {a.utilization === 0 && (
+                            <p className="text-amber-300 text-[10px]">⚠ Utilization is 0% — no CloudWatch data yet. Run a scrape to load real CPU baseline.</p>
+                          )}
+                        </TooltipContent>
+                      </Tooltip>
+                    </td>
                     <td className="px-4 py-2 text-right">
                       <Badge variant={RISK[a.risk]?.cls}>{RISK[a.risk]?.label}</Badge>
                     </td>

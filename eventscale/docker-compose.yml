@@ -4,8 +4,12 @@ services:
     container_name: eventscale-clickhouse
     restart: unless-stopped
     ports:
-      - "8123:8123"
-      - "9000:9000"
+      # Security audit follow-up: host-only bindings. Was 0.0.0.0 before —
+      # combined with the default user being passwordless (now fixed via
+      # users.d), this made the real cost/customer ledger reachable from
+      # any network that could route to this host.
+      - "127.0.0.1:8133:8123"
+      - "127.0.0.1:9010:9000"
     environment:
       CLICKHOUSE_DB: eventscale
     volumes:
@@ -21,8 +25,9 @@ services:
     image: redis:7-alpine
     container_name: eventscale-redis
     restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD must be set}"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6389:6379"
 
 volumes:
   clickhouse_data:

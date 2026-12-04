@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { triggerScrape, scrapeAll } from "@/lib/scraper";
+import { triggerScrape, scrapeAll, backfillHourlyLedger } from "@/lib/scraper";
+import { invalidateCostShapeCache } from "@/lib/cost-shape";
 import { requireRole, auditLog } from "@/lib/guard";
 
 export async function POST(request: NextRequest) {
@@ -7,6 +8,19 @@ export async function POST(request: NextRequest) {
   if (guard.denied) return guard.denied;
   try {
     const body = await request.json().catch(() => ({}));
+    if (body.hourlyBackfill) {
+      const result = await backfillHourlyLedger();
+      invalidateCostShapeCache();
+      await auditLog({
+        actor: guard.role,
+        role: guard.role,
+        action: "scrape.run",
+        resource: "/api/scrape",
+        detail: `hourly ledger backfill: ${result.dailyRows} daily -> ${result.hourlyRows} hourly`,
+        ip: request.headers.get("x-forwarded-for") || "",
+      });
+      return NextResponse.json({ ok: true, ...result });
+    }
     if (body.all) {
       const results = await scrapeAll();
       await auditLog({

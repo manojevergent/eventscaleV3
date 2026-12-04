@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listAssets } from "@/lib/accounts";
+import { requireRole } from "@/lib/guard";
 
 export async function GET(request: NextRequest) {
+  const guard = await requireRole(request, "read.infrastructure");
+  if (guard.denied) return guard.denied;
   const accountId = request.nextUrl.searchParams.get("accountId") || undefined;
   const provider = request.nextUrl.searchParams.get("provider") || undefined;
 

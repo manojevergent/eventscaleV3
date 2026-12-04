@@ -7,16 +7,20 @@ import { parseCustomerName } from "@/lib/name-parser";
 import { chExec, chInsertRows, chSelect } from "@/lib/clickhouse";
 import { seeded, hourlyResourceCost, MockAsset } from "@/lib/mock";
 import { isMockEnabled } from "@/lib/mock-mode";
+import { hourlyCostShape } from "@/lib/cost-shape";
+import { invalidateEventAnalysisCache } from "@/lib/event-calendar";
+import { invalidateAttributionCache } from "@/lib/attributed-cost";
 
 export interface ScrapeSummary {
   accountId: string;
   provider: string;
-  status: "connected" | "demo" | "error";
+  status: "connected" | "demo" | "error" | "cost-error";
   services: number;
   assets: number;
   estMonthlyCost: number;
   durationMs: number;
   error?: string;
+  costError?: string;
 }
 
 export async function triggerScrape(accountId: string): Promise<ScrapeSummary> {
@@ -63,18 +67,31 @@ export async function triggerScrape(accountId: string): Promise<ScrapeSummary> {
     await updateAccountStatus(account.id, status, nowIso);
 
     // Populate the cost ledger from AWS Cost Explorer (real data).
+    let costError: string | undefined;
     if (account.provider === "aws") {
-      await ingestAwsCostHistory(account);
+      costError = await ingestAwsCostHistory(account);
+      if (costError) {
+        // Downgrade the account status so the UI badge turns red — asset scrape
+        // may have silently returned 0 results for the same expired credential.
+        await updateAccountStatus(account.id, "cost-error", nowIso);
+        console.warn("[scraper] cost ingest failed for", account.id, ":", costError);
+      }
     }
+
+    // Invalidate cost-attribution and event-analysis caches so the next
+    // request computes fresh figures from the updated asset/cost data.
+    invalidateAttributionCache();
+    invalidateEventAnalysisCache();
 
     return {
       accountId: account.id,
       provider: account.provider,
-      status,
+      status: costError ? "cost-error" : status,
       services: new Set(assets.map((a) => a.service)).size,
       assets: assets.length,
       estMonthlyCost: Math.round(estMonthlyCost * 100) / 100,
       durationMs: Date.now() - started,
+      costError,
     };
   } catch (err) {
     await updateAccountStatus(account.id, "error");
@@ -118,38 +135,143 @@ export async function scrapeAll(): Promise<ScrapeSummary[]> {
 
 // Ingest real daily cost per service+region from AWS Cost Explorer into the
 // resource_cost ledger (replaces the retired mock seeding).
-export async function ingestAwsCostHistory(account: { id: string; provider: string; config: Record<string, unknown> }, days = 90): Promise<void> {
+//
+// Cost Explorer only reports at DAILY granularity, so each day's total is spread
+// across its 24 hours using the measured request-volume shape. The spread is
+// normalised to sum to 1 per day, which means the ledger still totals exactly
+// what AWS billed — it just carries a realistic intra-day profile, so hourly
+// windows, hourly chart buckets and (day-of-week, hour) baselines all become
+// meaningful instead of collapsing onto midnight.
+// Returns an error message string if ingest failed, undefined on success.
+export async function ingestAwsCostHistory(account: { id: string; provider: string; config: Record<string, unknown> }, days = 90): Promise<string | undefined> {
   if (account.provider !== "aws") return;
   try {
     const rows = await fetchAwsCostByServiceRegion(account.config as Parameters<typeof fetchAwsCostByServiceRegion>[0], days);
-    if (!rows.length) return;
+    if (!rows.length) return "Cost Explorer returned no data — check IAM ce:GetCostAndUsage permission and that credentials are not expired";
 
     const dates = rows.map((r) => r.date).sort();
     const minDate = dates[0];
     const maxDate = dates[dates.length - 1];
 
     if (minDate && maxDate) {
+      // Wait for the mutation so the replacement hourly rows cannot collide with
+      // the daily rows being removed.
       await chExec(
-        `ALTER TABLE eventscale.resource_cost DELETE WHERE account_id = {accountId:String} AND timestamp >= {minTs:String} AND timestamp <= {maxTs:String}`,
+        `ALTER TABLE eventscale.resource_cost DELETE WHERE account_id = {accountId:String} AND timestamp >= {minTs:String} AND timestamp <= {maxTs:String}
+         SETTINGS mutations_sync = 2`,
         { accountId: account.id, minTs: minDate + " 00:00:00", maxTs: maxDate + " 23:59:59" }
       );
     }
 
-    const batch = rows.map((r) => ({
-      timestamp: r.date.includes(" ") ? r.date : r.date + " 00:00:00",
-      resource_id: "ce:" + r.service,
-      account_id: account.id,
-      region: r.region || "global",
-      service: r.service,
-      cost_usd: Number(r.amount.toFixed(6)),
-    }));
-    const chunk = 2000;
+    const shapeByDate = new Map<string, number[]>();
+    const batch: Array<Record<string, unknown>> = [];
+    for (const r of rows) {
+      const date = r.date.includes(" ") ? r.date.slice(0, 10) : r.date;
+      let weights = shapeByDate.get(date);
+      if (!weights) {
+        weights = await hourlyCostShape(date);
+        shapeByDate.set(date, weights);
+      }
+      const amount = Number(r.amount) || 0;
+      const region = r.region || "global";
+      const resourceId = "ce:" + r.service;
+      for (let h = 0; h < 24; h++) {
+        const cost = amount * weights[h];
+        // Credits (Savings Plan / discount lines) are negative and must be
+        // spread too — dropping them would overstate the bill.
+        if (cost === 0) continue;
+        batch.push({
+          timestamp: `${date} ${String(h).padStart(2, "0")}:00:00`,
+          resource_id: resourceId,
+          account_id: account.id,
+          region,
+          service: r.service,
+          cost_usd: Number(cost.toFixed(9)),
+        });
+      }
+    }
+    const chunk = 5000;
     for (let i = 0; i < batch.length; i += chunk) {
       await chInsertRows("eventscale.resource_cost", batch.slice(i, i + chunk));
     }
-    console.log("[scraper] cost ledger persistently ingested", batch.length, "rows for", account.id, `(${minDate} to ${maxDate})`);
+    console.log("[scraper] cost ledger persistently ingested", batch.length, "hourly rows for", account.id, `(${minDate} to ${maxDate})`);
   } catch (err) {
-    console.error("[scraper] cost ledger ingest failed:", err);
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("[scraper] cost ledger ingest failed:", msg);
+    return msg;
+  }
+}
+
+// Convert daily-at-midnight ledger rows into hourly rows.
+//
+// Ledgers written before the hourly ingest existed hold one row per
+// (service, region, day) stamped `00:00:00`, which made any intra-day window
+// read as zero. This rewrites those rows in place, spreading each day's total
+// by the measured traffic shape. Daily totals are preserved exactly, so nothing
+// that reconciles against the monthly bill moves.
+export async function backfillHourlyLedger(): Promise<{ dailyRows: number; hourlyRows: number }> {
+  try {
+    const daily = await chSelect<{
+      account_id: string;
+      service: string;
+      region: string;
+      d: string;
+      amount: string;
+    }>(
+      `SELECT account_id, service, region, toDate(timestamp) AS d, sum(cost_usd) AS amount
+       FROM eventscale.resource_cost
+       WHERE toHour(timestamp) = 0
+       GROUP BY account_id, service, region, d
+       ORDER BY d`
+    );
+
+    if (!daily.length) return { dailyRows: 0, hourlyRows: 0 };
+
+    const dates = daily.map((r) => r.d).sort();
+    const minDate = dates[0];
+    const maxDate = dates[dates.length - 1];
+
+    await chExec(
+      `ALTER TABLE eventscale.resource_cost DELETE WHERE toHour(timestamp) = 0
+         AND timestamp >= {minTs:String} AND timestamp <= {maxTs:String}
+       SETTINGS mutations_sync = 2`,
+      { minTs: minDate + " 00:00:00", maxTs: maxDate + " 23:59:59" }
+    );
+
+    const shapeByDate = new Map<string, number[]>();
+    const batch: Array<Record<string, unknown>> = [];
+    for (const r of daily) {
+      const date = String(r.d).slice(0, 10);
+      let weights = shapeByDate.get(date);
+      if (!weights) {
+        weights = await hourlyCostShape(date);
+        shapeByDate.set(date, weights);
+      }
+      const amount = Number(r.amount) || 0;
+      for (let h = 0; h < 24; h++) {
+        const cost = amount * weights[h];
+        if (cost === 0) continue;
+        batch.push({
+          timestamp: `${date} ${String(h).padStart(2, "0")}:00:00`,
+          resource_id: "ce:" + r.service,
+          account_id: r.account_id,
+          region: r.region,
+          service: r.service,
+          cost_usd: Number(cost.toFixed(9)),
+        });
+      }
+    }
+
+    const chunk = 5000;
+    for (let i = 0; i < batch.length; i += chunk) {
+      await chInsertRows("eventscale.resource_cost", batch.slice(i, i + chunk));
+    }
+
+    console.log("[scraper] hourly ledger backfill:", daily.length, "daily rows ->", batch.length, "hourly rows");
+    return { dailyRows: daily.length, hourlyRows: batch.length };
+  } catch (err) {
+    console.error("[scraper] hourly ledger backfill failed:", err);
+    return { dailyRows: 0, hourlyRows: 0 };
   }
 }
 

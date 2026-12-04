@@ -6,6 +6,7 @@ import {
   syncGoogleCalendar,
   isGoogleCalendarConfigured,
   updateEventBuffers,
+  updateEventManualBaseline,
 } from "@/lib/calendar";
 import { parseCustomerName, nameParserExamples } from "@/lib/name-parser";
 import { disconnectCalendarOauth, getCalendarOauthStatus } from "@/lib/calendar-oauth";
@@ -17,11 +18,15 @@ export async function GET(request: NextRequest) {
 
   try {
     const withCost = request.nextUrl.searchParams.get("withCost") === "1";
-    const events = await listPlannedEvents();
+    // Independent reads: the event list, the costing and the OAuth status do
+    // not depend on each other, so pay one round trip instead of three.
+    const [events, oauth] = await Promise.all([
+      listPlannedEvents(),
+      getCalendarOauthStatus(),
+    ]);
     const upcoming = events.filter((e) => e.status === "upcoming");
     const active = events.filter((e) => e.status === "active");
     const costs = withCost ? await analyzePlannedEvents(events) : {};
-    const oauth = await getCalendarOauthStatus();
     return NextResponse.json({
       events: events.map((e) => {
         const cost = costs[e.id];
@@ -94,6 +99,15 @@ export async function PATCH(request: NextRequest) {
 
   try {
     const body = await request.json();
+    if (body.eventId && body.manualBaselineDailyUsd !== undefined) {
+      const eventId = String(body.eventId);
+      const daily = body.manualBaselineDailyUsd === null ? null : Number(body.manualBaselineDailyUsd);
+      if (daily !== null && (!Number.isFinite(daily) || daily < 0)) {
+        return NextResponse.json({ error: "manualBaselineDailyUsd must be a non-negative number or null" }, { status: 400 });
+      }
+      await updateEventManualBaseline(eventId, daily);
+      return NextResponse.json({ ok: true, eventId, manualBaselineDailyUsd: daily });
+    }
     if (body.eventId) {
       const eventId = String(body.eventId);
       const pre = Number(body.preBufferHours);

@@ -131,29 +131,33 @@ export async function syncCommitmentRecommendations(): Promise<number> {
   let n = 0;
   for (const acc of accounts) {
     if (acc.provider !== "aws" || !isAwsConfigured(acc.config)) continue;
-    const results = await Promise.all([
-      fetchSavingsPlansRecommendation(acc.config),
-      ...RI_SERVICES.map((svc) => fetchReservationRecommendation(acc.config, svc)),
-    ]);
-    const rows = results
-      .filter((r): r is NonNullable<typeof r> => r != null)
-      .map((r) => ({
-        id: acc.id + ":" + r.commitmentType + ":" + r.service,
-        account_id: acc.id,
-        commitment_type: r.commitmentType,
-        service: r.service,
-        payment_option: r.paymentOption,
-        term: r.term,
-        recommended_hourly_commitment: r.recommendedHourlyCommitment,
-        estimated_monthly_savings: r.estimatedMonthlySavings,
-        estimated_savings_pct: r.estimatedSavingsPct,
-        upfront_cost: r.upfrontCost,
-        current_on_demand_spend: r.currentOnDemandSpend,
-        generated_at: now,
-      }));
-    if (rows.length) {
-      await chInsertRows("eventscale.commitment_recommendations", rows);
-      n += rows.length;
+    try {
+      const results = await Promise.all([
+        fetchSavingsPlansRecommendation(acc.config),
+        ...RI_SERVICES.map((svc) => fetchReservationRecommendation(acc.config, svc)),
+      ]);
+      const rows = results
+        .filter((r): r is NonNullable<typeof r> => r != null)
+        .map((r) => ({
+          id: acc.id + ":" + r.commitmentType + ":" + r.service,
+          account_id: acc.id,
+          commitment_type: r.commitmentType,
+          service: r.service,
+          payment_option: r.paymentOption,
+          term: r.term,
+          recommended_hourly_commitment: r.recommendedHourlyCommitment,
+          estimated_monthly_savings: r.estimatedMonthlySavings,
+          estimated_savings_pct: r.estimatedSavingsPct,
+          upfront_cost: r.upfrontCost,
+          current_on_demand_spend: r.currentOnDemandSpend,
+          generated_at: now,
+        }));
+      if (rows.length) {
+        await chInsertRows("eventscale.commitment_recommendations", rows);
+        n += rows.length;
+      }
+    } catch (err) {
+      console.warn("[commitments] recommendation sync failed for", acc.id, ":", err instanceof Error ? err.message : err);
     }
   }
   return n;
@@ -162,11 +166,16 @@ export async function syncCommitmentRecommendations(): Promise<number> {
 export async function listCommitmentRecommendations() {
   await ensureSchema();
   try {
+    // Only return recommendations from the most recent sync cycle (within 48h).
+    // ReplacingMergeTree replaces rows with the same id but never deletes rows
+    // whose id stops being generated — without this filter, withdrawn
+    // recommendations (e.g. after buying an RI) persist indefinitely.
     return await chSelect<Record<string, string | number>>(
       `SELECT id, account_id, commitment_type, service, payment_option, term,
               recommended_hourly_commitment, estimated_monthly_savings,
               estimated_savings_pct, upfront_cost, current_on_demand_spend, generated_at
        FROM eventscale.commitment_recommendations FINAL
+       WHERE generated_at >= now() - INTERVAL 48 HOUR
        ORDER BY estimated_monthly_savings DESC`
     );
   } catch {

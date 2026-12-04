@@ -62,6 +62,17 @@ function dateKey(ts: number): string {
   return new Date(ts).toISOString().slice(0, 10);
 }
 
+// A period-over-period % change computed against a near-zero previous-period
+// cost (a fraction of a cent) blows up to numbers like +28,147,497,600% —
+// mathematically correct but meaningless. Below this baseline there isn't
+// enough prior spend to express a percentage; callers should render "New"
+// or "—" instead of a number.
+const CHANGE_PCT_MIN_BASELINE = 1;
+function safeChangePct(current: number, previous: number): number | null {
+  if (previous < CHANGE_PCT_MIN_BASELINE) return null;
+  return Math.round(((current - previous) / previous) * 1000) / 10;
+}
+
 export interface CostParams {
   accountId?: string;
   days?: number;
@@ -79,6 +90,12 @@ type DashboardResult = Awaited<ReturnType<typeof buildCostDashboardInner>>;
 // given day. Cache dashboard builds for 2 minutes so overlapping page loads and
 // the multiple widgets on a page don't re-pay the full account loop / AWS calls.
 const CACHE_TTL_MS = 120_000;
+
+// Cache the max-date staleness check for 5 minutes — it's shared across all
+// param combinations, so without this it fires once per unique param combo per
+// 2-min cache window (many times per hour on a busy dashboard).
+let stalenessCache: { ts: number; effectiveNow: number; dataAsOf: string | null } | null = null;
+const STALENESS_TTL_MS = 300_000;
 const MAX_CACHE_SIZE = 32; // reduced from 64: cost dashboard rebuilt less frequently
 
 interface DashboardCacheEntry {
@@ -131,6 +148,36 @@ async function buildCostDashboardInner(params: CostParams) {
   const doForecast = params.forecast !== false;
   const now = Date.now();
 
+  // When no explicit date range is requested, check if the ledger has data for the
+  // current window. If the most recent row is more than 2 days old (stale credentials,
+  // failed sync, etc.) shift the window back so the dashboard shows real data instead
+  // of an empty "last N days" chart. The shifted anchor is exposed in meta.dataAsOf
+  // so the UI can render a staleness banner.
+  let effectiveNow = now;
+  let dataAsOf: string | null = null;
+  if (!params.from && !params.to && granularity !== "hourly") {
+    if (stalenessCache && now - stalenessCache.ts < STALENESS_TTL_MS) {
+      effectiveNow = stalenessCache.effectiveNow;
+      dataAsOf = stalenessCache.dataAsOf;
+    } else {
+      try {
+        const { clickhouse: chClient } = await import("@/lib/clickhouse");
+        const maxRows = await chClient
+          .query({ query: `SELECT max(toDate(timestamp)) AS d FROM eventscale.resource_cost`, format: "JSONEachRow" })
+          .then((r) => r.json() as Promise<Array<{ d: string }>>);
+        const maxDate = maxRows[0]?.d;
+        if (maxDate && maxDate > "2000-01-01") {
+          const maxMs = new Date(maxDate + "T23:59:59Z").getTime();
+          if (maxMs < now - 2 * 86400000) {
+            effectiveNow = maxMs;
+            dataAsOf = maxDate;
+          }
+        }
+        stalenessCache = { ts: now, effectiveNow, dataAsOf };
+      } catch {}
+    }
+  }
+
   let days = params.days || 30;
   const dayKeys: string[] = [];
 
@@ -145,7 +192,7 @@ async function buildCostDashboardInner(params: CostParams) {
     }
   } else {
     days = Math.min(365, Math.max(1, params.days || 30));
-    for (let d = days - 1; d >= 0; d--) dayKeys.push(dateKey(now - d * 86400000));
+    for (let d = days - 1; d >= 0; d--) dayKeys.push(dateKey(effectiveNow - d * 86400000));
   }
 
   const accounts: ProviderAccount[] = params.accountId
@@ -162,7 +209,7 @@ async function buildCostDashboardInner(params: CostParams) {
   const amortFactor = metric === "amortized" ? 0.955 : 1;
 
   type GroupMap = Record<string, number>;
-  const series: Array<{ time: string; total: number; previous: number; change: number; forecast?: number; groups: GroupMap }> = [];
+  const series: Array<{ time: string; total: number; previous: number; change: number | null; forecast?: number; groups: GroupMap }> = [];
   const groupTotals: Record<string, number> = {};
   const groupPrevTotals: Record<string, number> = {};
   let total = 0;
@@ -188,7 +235,7 @@ async function buildCostDashboardInner(params: CostParams) {
   const { clickhouse } = await import("@/lib/clickhouse");
 
   const chCostRows = await clickhouse.query({
-    query: `SELECT 
+    query: `SELECT
         toStartOfDay(timestamp) AS day_ts,
         service,
         region,
@@ -196,9 +243,10 @@ async function buildCostDashboardInner(params: CostParams) {
         sum(cost_usd) AS cost
       FROM eventscale.resource_cost
       WHERE timestamp >= '${startStr}' AND timestamp <= '${endStr}'
-      ${params.accountId ? `AND account_id = '${params.accountId}'` : ""}
+      ${params.accountId ? `AND account_id = {accountId:String}` : ""}
       GROUP BY day_ts, service, region, account_id
       ORDER BY day_ts ASC`,
+    query_params: params.accountId ? { accountId: params.accountId } : undefined,
     format: "JSONEachRow",
   }).then((r) => r.json() as Promise<Array<{ day_ts: string; service: string; region: string; account_id: string; cost: string }>>)
     .catch(() => []);
@@ -247,9 +295,10 @@ async function buildCostDashboardInner(params: CostParams) {
           sum(cost_usd) AS cost
         FROM eventscale.resource_cost
         WHERE timestamp >= '${prevStartStr}' AND timestamp <= '${prevEndStr}'
-        ${params.accountId ? `AND account_id = '${params.accountId}'` : ""}
+        ${params.accountId ? `AND account_id = {accountId:String}` : ""}
         GROUP BY day_ts, service, region, account_id
         ORDER BY day_ts ASC`,
+      query_params: params.accountId ? { accountId: params.accountId } : undefined,
       format: "JSONEachRow",
     }).then((r) => r.json() as Promise<Array<{ day_ts: string; service: string; region: string; account_id: string; cost: string }>>)
       .catch(() => []);
@@ -375,7 +424,7 @@ async function buildCostDashboardInner(params: CostParams) {
 
   // Normalise change % per point.
   for (const p of series) {
-    p.change = p.previous ? Math.round(((p.total - p.previous) / p.previous) * 1000) / 10 : 0;
+    p.change = safeChangePct(p.total, p.previous);
   }
 
   // Recompute totals for daily granularity.
@@ -436,14 +485,14 @@ async function buildCostDashboardInner(params: CostParams) {
       return {
         key,
         total: Math.round(v * 100) / 100,
-        changePct: prev ? Math.round(((v - prev) / prev) * 1000) / 10 : 0,
+        changePct: safeChangePct(v, prev),
         share: total ? Math.round((v / total) * 1000) / 10 : 0,
         spark: groupSpark(key, series),
       };
     })
     .sort((a, b) => b.total - a.total);
 
-  const changePct = previousTotal ? Math.round(((total - previousTotal) / previousTotal) * 1000) / 10 : 0;
+  const changePct = safeChangePct(total, previousTotal);
 
   // Anomalies.
   const anomalies: Array<{ date: string; key: string; deviation: number; severity: string }> = [];
@@ -481,7 +530,7 @@ async function buildCostDashboardInner(params: CostParams) {
   }));
 
   return {
-    meta: { generatedAt: new Date().toISOString(), granularity, metric, days, groupBy, currency: "USD" },
+    meta: { generatedAt: new Date().toISOString(), granularity, metric, days, groupBy, currency: "USD", dataAsOf },
     total: Math.round(total * 100) / 100,
     previousTotal: Math.round(previousTotal * 100) / 100,
     changePct,
@@ -510,7 +559,7 @@ async function buildFromFocus(
   for (let d = days - 1; d >= 0; d--) dayKeys.push(dateKey(now - d * 86400000));
   const prevStart = dateKey(now - days * 2 * 86400000);
   const periodStart = dayKeys[0];
-  const series = dayKeys.map((k) => ({ time: k, total: 0, previous: 0, change: 0, groups: {} as Record<string, number> }));
+  const series: Array<{ time: string; total: number; previous: number; change: number | null; groups: Record<string, number> }> = dayKeys.map((k) => ({ time: k, total: 0, previous: 0, change: 0, groups: {} as Record<string, number> }));
   const byDay = new Map(series.map((s) => [s.time, s]));
   const groupTotals: Record<string, number> = {};
   const groupPrevTotals: Record<string, number> = {};
@@ -534,7 +583,7 @@ async function buildFromFocus(
     }
   }
   for (const p of series) {
-    p.change = p.previous ? 0 : 0;
+    p.change = safeChangePct(p.total, p.previous);
   }
   const dailyAvg = days ? total / days : 0;
   let forecastTotal = 0;
@@ -553,13 +602,13 @@ async function buildFromFocus(
       return {
         key,
         total: Math.round(v * 100) / 100,
-        changePct: prev ? Math.round(((v - prev) / prev) * 1000) / 10 : 0,
+        changePct: safeChangePct(v, prev),
         share: total ? Math.round((v / total) * 1000) / 10 : 0,
         spark: groupSpark(key, series),
       };
     })
     .sort((a, b) => b.total - a.total);
-  const changePct = previousTotal ? Math.round(((total - previousTotal) / previousTotal) * 1000) / 10 : 0;
+  const changePct = safeChangePct(total, previousTotal);
   void params;
   void granularity;
   void metric;

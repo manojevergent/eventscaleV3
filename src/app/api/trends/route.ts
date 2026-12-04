@@ -2,8 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { buildCostDashboard } from "@/lib/cost-engine";
 import { getCustomerDetail } from "@/lib/customers";
 import { cachedJson } from "@/lib/http-cache";
+import { requireRole } from "@/lib/guard";
 
 export async function GET(request: NextRequest) {
+  const guard = await requireRole(request, "read.trends");
+  if (guard.denied) return guard.denied;
   try {
     const sp = request.nextUrl.searchParams;
     const days = Number(sp.get("days") || 30);

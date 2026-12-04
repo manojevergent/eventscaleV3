@@ -1,4 +1,4 @@
-// Cost explorer: per-hour cost at any point in time, with zoom / brush support.
+﻿// Cost explorer: per-hour cost at any point in time, with zoom / brush support.
 //
 // The explorer reads the real hourly cost ledger (eventscale.resource_cost) and
 // returns a time series whose bucket size adapts to the requested window:
@@ -10,15 +10,28 @@
 // Each window response carries:
 //   - `series`: [{ time, cost, events }] bucketed cost + number of overlapping
 //     detected events
-//   - `byService` / `byRegion`: cost shares inside the window
+//   - `byService` / `byRegion` / `byCustomer`: cost shares inside the window
 //   - `events`: detected anomalies overlapping the window (for overlays)
 //   - `summary`: total cost, avg $/hr, peak hour, bucket label
+//
+// Cost itself comes from attributedHourlyCost(), which is the app's single
+// definition of "cost of a window" - the planned-event costing uses the same
+// call, which is what makes the two views reconcile instead of disagreeing.
 //
 // The frontend drives zoom purely with { from, to } timestamps; this module
 // decides the bucket size so the chart stays smooth from 90 days down to one
 // hour without re-architecting the query.
 
 import { listDetectedAnomalies, type DetectedAnomaly } from "@/lib/anomaly";
+import {
+  attributedHourlyCost,
+  aggregateAttributed,
+  chTime,
+  chTimeToMs,
+  round2,
+  UNMAPPED,
+} from "@/lib/attributed-cost";
+import { chSelect } from "@/lib/clickhouse";
 
 export type BucketSize = "hour" | "6hour" | "12hour" | "day";
 
@@ -71,11 +84,7 @@ export interface ExplorerPayload {
 }
 
 function toCh(d: string | Date): string {
-  return new Date(d).toISOString().slice(0, 19).replace("T", " ");
-}
-
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
+  return chTime(new Date(d).getTime());
 }
 
 export function bucketFor(fromMs: number, toMs: number): { size: BucketSize; ms: number; label: string } {
@@ -92,83 +101,37 @@ export async function queryCostExplorer(fromIso: string, toIso: string, customer
   const safeToMs = Math.min(toMs, Date.now());
   const safeFromMs = Math.min(fromMs, safeToMs);
   const { size, ms: bucketMs, label } = bucketFor(safeFromMs, safeToMs);
-
-  const startCh = toCh(new Date(safeFromMs));
-  const endCh = toCh(new Date(safeToMs));
   const customerFilter = customer.trim();
 
-  const mapJoin = `
-    LEFT JOIN (
-      SELECT resource_id, any(customer_name) AS customer_name
-      FROM (
-        SELECT ia.resource_id AS resource_id, c.name AS customer_name
-        FROM eventscale.infra_assets AS ia FINAL
-        INNER JOIN eventscale.customer_asset_links AS l FINAL
-          ON l.asset_id = ia.id AND l.unlinked = 0 AND l.customer_id != ''
-        INNER JOIN eventscale.customers AS c FINAL
-          ON c.id = l.customer_id AND c.name != ''
-      )
-      GROUP BY resource_id
-    ) AS m ON m.resource_id = rc.resource_id
-  `;
-  const customerExpr = `ifNull(nullIf(m.customer_name, ''), 'Unmapped')`;
-  const customerWhere = customerFilter
-    ? ` AND ${customerExpr} = {customer:String}`
-    : "";
-
-  const bucketExpr =
-    size === "hour"
-      ? "toStartOfHour(rc.timestamp)"
-      : size === "6hour"
-        ? "toStartOfInterval(rc.timestamp, INTERVAL 6 HOUR)"
-        : size === "12hour"
-          ? "toStartOfInterval(rc.timestamp, INTERVAL 12 HOUR)"
-          : "toDate(rc.timestamp)";
-
-  const params = { start: startCh, end: endCh, customer: customerFilter };
-
-  const [seriesRows, serviceRows, regionRows, customerRows, roster, eventRows] = await Promise.all([
-    queryAll<{ time: string; cost: string }>(
-      `SELECT ${bucketExpr} AS time, sum(rc.cost_usd) AS cost
-       FROM eventscale.resource_cost AS rc
-       ${mapJoin}
-       WHERE rc.timestamp >= {start:String} AND rc.timestamp < {end:String}${customerWhere}
-       GROUP BY time ORDER BY time`,
-      params
-    ),
-    queryAll<{ service: string; cost: string }>(
-      `SELECT rc.service AS service, sum(rc.cost_usd) AS cost
-       FROM eventscale.resource_cost AS rc
-       ${mapJoin}
-       WHERE rc.timestamp >= {start:String} AND rc.timestamp < {end:String}${customerWhere}
-       GROUP BY service ORDER BY cost DESC LIMIT 12`,
-      params
-    ),
-    queryAll<{ region: string; cost: string }>(
-      `SELECT rc.region AS region, sum(rc.cost_usd) AS cost
-       FROM eventscale.resource_cost AS rc
-       ${mapJoin}
-       WHERE rc.timestamp >= {start:String} AND rc.timestamp < {end:String}${customerWhere}
-       GROUP BY region ORDER BY cost DESC LIMIT 12`,
-      params
-    ),
-    queryAll<{ customer: string; cost: string }>(
-      `SELECT ${customerExpr} AS customer, sum(rc.cost_usd) AS cost
-       FROM eventscale.resource_cost AS rc
-       ${mapJoin}
-       WHERE rc.timestamp >= {start:String} AND rc.timestamp < {end:String}
-       GROUP BY customer ORDER BY cost DESC LIMIT 20`,
-      params
-    ),
-    queryAll<{ name: string }>(`SELECT name FROM eventscale.customers FINAL WHERE name != '' ORDER BY name`),
+  const [attributed, roster, eventRows] = await Promise.all([
+    // One call defines the cost of this window; every breakdown below is folded
+    // out of it, so a filtered view can never disagree with the headline.
+    attributedHourlyCost({ fromMs: safeFromMs, toMs: safeToMs, customer: customerFilter }),
+    chSelect<{ name: string }>(`SELECT name FROM eventscale.customers FINAL WHERE name != '' ORDER BY name`),
     listDetectedAnomalies().then((all) =>
-      all.filter((a) => overlap(a, safeFromMs, safeToMs)).filter((a) => !customerFilter || a.customer === customerFilter)
+      all
+        .filter((a) => overlap(a, safeFromMs, safeToMs))
+        .filter((a) => !customerFilter || a.customer === customerFilter)
     ),
   ]);
 
+  // The customer roster for the filter is always the full list plus whatever
+  // attribution actually produced, so an unpriced service still shows up.
+  const customerRows = aggregateAttributed(attributed, "customer");
+  const serviceRows = aggregateAttributed(attributed, "service", 12);
+  const regionRows = aggregateAttributed(attributed, "region", 12);
+
+  const total = round2(attributed.reduce((s, r) => s + r.cost, 0));
+
+  const byHour = new Map<number, number>();
+  for (const r of attributed) {
+    const ms = chTimeToMs(r.hour);
+    byHour.set(ms, (byHour.get(ms) || 0) + r.cost);
+  }
+
   // Fill gaps so the chart has a continuous time axis and each bucket is
   // comparable (bucket boundaries aligned to UTC midnight for day buckets).
-  const points = buildSeries(seriesRows, safeFromMs, safeToMs, bucketMs, size);
+  const points = buildSeries(byHour, safeFromMs, safeToMs, bucketMs, size);
 
   const events: ExplorerEventOverlay[] = eventRows.map((a) => ({
     eventId: a.id,
@@ -184,13 +147,12 @@ export async function queryCostExplorer(fromIso: string, toIso: string, customer
     confidence: a.confidence,
   }));
 
-  const total = round2(points.reduce((s, p) => s + p.cost, 0));
   const peak = points.reduce((best, p) => (p.cost > best.cost ? p : best), points[0] || { time: toIso, cost: 0 });
   const hours = Math.max(1, (safeToMs - safeFromMs) / 3600000);
 
-  const serviceTotal = serviceRows.reduce((s, r) => s + (Number(r.cost) || 0), 0) || 1;
-  const regionTotal = regionRows.reduce((s, r) => s + (Number(r.cost) || 0), 0) || 1;
-  const customerTotal = customerRows.reduce((s, r) => s + (Number(r.cost) || 0), 0) || 1;
+  const serviceTotal = serviceRows.reduce((s, r) => s + r.cost, 0) || 1;
+  const regionTotal = regionRows.reduce((s, r) => s + r.cost, 0) || 1;
+  const customerTotal = customerRows.reduce((s, r) => s + r.cost, 0) || 1;
 
   return {
     from: toCh(new Date(safeFromMs)),
@@ -199,22 +161,28 @@ export async function queryCostExplorer(fromIso: string, toIso: string, customer
     bucketMs,
     series: points,
     byService: serviceRows.map((r) => ({
-      service: r.service,
-      cost: round2(Number(r.cost) || 0),
-      sharePct: Math.round(((Number(r.cost) || 0) / serviceTotal) * 100),
+      service: r.key,
+      cost: round2(r.cost),
+      sharePct: Math.round((r.cost / serviceTotal) * 100),
     })),
     byRegion: regionRows.map((r) => ({
-      service: r.region,
-      cost: round2(Number(r.cost) || 0),
-      sharePct: Math.round(((Number(r.cost) || 0) / regionTotal) * 100),
+      service: r.key,
+      cost: round2(r.cost),
+      sharePct: Math.round((r.cost / regionTotal) * 100),
     })),
-    byCustomer: customerRows.map((r) => ({
-      service: r.customer,
-      cost: round2(Number(r.cost) || 0),
-      sharePct: Math.round(((Number(r.cost) || 0) / customerTotal) * 100),
+    byCustomer: customerRows.slice(0, 20).map((r) => ({
+      service: r.key,
+      cost: round2(r.cost),
+      sharePct: Math.round((r.cost / customerTotal) * 100),
     })),
     customerFilter,
-    customers: [...new Set(["Unmapped", ...roster.map((r) => r.name), ...customerRows.map((r) => r.customer)].filter(Boolean))],
+    customers: [
+      ...new Set([
+        UNMAPPED,
+        ...roster.map((r) => r.name),
+        ...customerRows.map((r) => r.key),
+      ].filter(Boolean)),
+    ],
     events,
     summary: {
       total,
@@ -234,19 +202,17 @@ function overlap(a: DetectedAnomaly, fromMs: number, toMs: number): boolean {
 }
 
 function buildSeries(
-  rows: Array<{ time: string; cost: string }>,
+  byHour: Map<number, number>,
   fromMs: number,
   toMs: number,
   bucketMs: number,
   size: BucketSize
 ): ExplorerPoint[] {
-  const byKey = new Map<string, number>();
-  for (const r of rows) {
-    // Normalise the returned bucket label back to a UTC ms boundary.
-    const ts = size === "day" ? r.time + "T00:00:00Z" : r.time.replace(" ", "T") + "Z";
-    const ms = new Date(ts).getTime();
-    const key = Math.floor(ms / bucketMs);
-    byKey.set(String(key), (byKey.get(String(key)) || 0) + (Number(r.cost) || 0));
+  // Keyed by bucket index (not by millisecond) so the lookup below matches.
+  const byBucket = new Map<number, number>();
+  for (const [hourMs, cost] of byHour) {
+    const key = size === "day" ? Math.floor(hourMs / 86400000) : Math.floor(hourMs / bucketMs);
+    byBucket.set(key, (byBucket.get(key) || 0) + cost);
   }
 
   const out: ExplorerPoint[] = [];
@@ -255,19 +221,9 @@ function buildSeries(
   for (let k = firstKey; k <= lastKey; k++) {
     out.push({
       time: new Date(k * bucketMs).toISOString(),
-      cost: round2(byKey.get(String(k)) || 0),
+      cost: round2(byBucket.get(k) || 0),
       events: 0,
     });
   }
   return out;
-}
-
-async function queryAll<T>(sql: string, params?: Record<string, unknown>): Promise<T[]> {
-  try {
-    const { chSelect } = await import("@/lib/clickhouse");
-    return await chSelect<T>(sql, params);
-  } catch (err) {
-    console.error("[cost-explorer] query failed:", err);
-    return [];
-  }
 }

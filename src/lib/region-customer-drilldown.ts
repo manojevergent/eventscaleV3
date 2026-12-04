@@ -62,7 +62,7 @@ async function loadCustomerAssetWeights(filterRegion?: string): Promise<Customer
           if(c.name != '', c.name, 'Platform / Shared') AS customer_name,
           if(c.id != '', c.id, 'platform') AS customer_id,
           count(DISTINCT a.id) AS asset_count,
-          sum(a.est_monthly_cost) AS weight
+          sum(a.est_monthly_cost * l.share) AS weight
         FROM eventscale.infra_assets a FINAL
         LEFT JOIN eventscale.customer_asset_links l FINAL ON a.id = l.asset_id AND l.unlinked = 0
         LEFT JOIN eventscale.customers c FINAL ON l.customer_id = c.id
@@ -581,7 +581,7 @@ async function loadRegionAssetLegend(
           a.service AS service,
           count() AS instance_count,
           groupUniqArray(a.resource_type) AS instance_types,
-          sum(a.est_monthly_cost) AS monthly_spend
+          sum(a.est_monthly_cost * l.share) AS monthly_spend
         FROM eventscale.infra_assets a FINAL
         LEFT JOIN eventscale.customer_asset_links l FINAL ON a.id = l.asset_id AND l.unlinked = 0
         LEFT JOIN eventscale.customers c FINAL ON l.customer_id = c.id

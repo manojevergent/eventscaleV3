@@ -96,7 +96,7 @@ export async function listReportSchedules(): Promise<ReportSchedule[]> {
 export async function createReportSchedule(input: Partial<ReportSchedule>): Promise<ReportSchedule> {
   const id = cuid();
   const now = new Date().toISOString().slice(0, 19).replace("T", " ");
-  const recipients = JSON.stringify(Array.isArray(input.recipients) ? input.recipients : []);
+  const recipients = esc(JSON.stringify(Array.isArray(input.recipients) ? input.recipients : []));
   const name = esc(input.name || "Untitled report");
   await clickhouse.command({
     query: `
@@ -135,7 +135,7 @@ export async function updateReportSchedule(id: string, patch: Partial<ReportSche
     query: `
       INSERT INTO eventscale.report_schedules (id, name, cadence, format, audience, recipients, section, period, enabled, last_run_at, last_status, created_at, updated_at)
       VALUES ('${esc(merged.id)}', '${esc(merged.name)}', '${esc(merged.cadence)}', '${esc(merged.format)}',
-              '${esc(merged.audience)}', '${JSON.stringify(merged.recipients)}', '${esc(merged.section)}',
+              '${esc(merged.audience)}', '${esc(JSON.stringify(merged.recipients))}', '${esc(merged.section)}',
               '${esc(merged.period)}', ${merged.enabled ? 1 : 0}, ${merged.lastRunAt ? "'" + merged.lastRunAt + "'" : "NULL"},
               '${esc(merged.lastStatus)}', '${esc(merged.createdAt)}', '${now}')`,
   });

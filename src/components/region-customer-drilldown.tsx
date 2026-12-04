@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AreaChart,
   Area,
+  BarChart,
+  Bar,
   LineChart,
   Line,
   XAxis,
@@ -18,12 +20,14 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  BarChart3,
   Calendar,
   ChevronRight,
   Clock,
   Download,
   Globe,
   Layers,
+  LineChart as LineChartIcon,
   RefreshCw,
   Search,
   Server,
@@ -47,6 +51,56 @@ import type {
   AssetLegendRow,
 } from "@/lib/region-constants";
 
+// Shared tooltip for the region/customer timeseries chart — same content
+// whether it's rendered as lines, area, or bars.
+function CostSeriesTooltip({
+  active,
+  payload,
+  label,
+  selectedKeys,
+  seriesKeys,
+}: {
+  active?: boolean;
+  payload?: Array<{ dataKey?: string | number; value?: number; color?: string }>;
+  label?: string;
+  selectedKeys: string[];
+  seriesKeys: RegionDrilldownPayload["seriesKeys"];
+}) {
+  if (!active || !payload || !payload.length) return null;
+  const visiblePayload = payload.filter((p) => selectedKeys.includes(String(p.dataKey)));
+  const totalVal = visiblePayload.reduce((sum, p) => sum + (Number(p.value) || 0), 0);
+  return (
+    <div className="rounded-lg border bg-background/95 p-3 shadow-xl backdrop-blur text-xs space-y-1.5 min-w-[200px]">
+      <p className="font-semibold text-foreground border-b pb-1 font-mono">{label}</p>
+      <div className="flex justify-between items-center font-bold text-foreground py-0.5">
+        <span>Selected Total</span>
+        <span className="font-mono">{fmtCurrency(totalVal)}</span>
+      </div>
+      <div className="space-y-1 max-h-[220px] overflow-y-auto pt-1 border-t">
+        {visiblePayload
+          .filter((p) => Number(p.value) > 0)
+          .sort((a, b) => (Number(b.value) || 0) - (Number(a.value) || 0))
+          .map((p) => {
+            const sk = seriesKeys.find((k) => k.key === p.dataKey);
+            const share = totalVal > 0 ? (Number(p.value) / totalVal) * 100 : 0;
+            return (
+              <div key={p.dataKey} className="flex items-center justify-between gap-3 text-muted-foreground">
+                <div className="flex items-center gap-1.5 truncate">
+                  <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
+                  <span className="truncate">{sk?.label || p.dataKey}</span>
+                </div>
+                <div className="flex items-center gap-1.5 font-mono shrink-0">
+                  <span>{fmtCurrency(Number(p.value))}</span>
+                  <span className="text-[10px] text-muted-foreground/70">({share.toFixed(0)}%)</span>
+                </div>
+              </div>
+            );
+          })}
+      </div>
+    </div>
+  );
+}
+
 const DAY_OPTIONS = [
   { label: "24h", days: 1 },
   { label: "7d", days: 7 },
@@ -69,7 +123,7 @@ export function RegionCustomerDrilldown({ className }: { className?: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
-  const [chartType, setChartType] = useState<"line" | "area">("line");
+  const [chartType, setChartType] = useState<"line" | "area" | "bar">("line");
   const [granularity, setGranularity] = useState<"auto" | "hourly" | "daily">("auto");
 
   useEffect(() => {
@@ -484,32 +538,31 @@ export function RegionCustomerDrilldown({ className }: { className?: string }) {
                 ))}
               </div>
 
-              {/* Line vs Area toggle */}
+              {/* Line vs Area vs Bar toggle */}
               <div className="flex items-center rounded-lg border bg-muted/40 p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setChartType("line")}
-                  className={cn(
-                    "cursor-pointer rounded px-2.5 py-1 font-medium transition-all",
-                    chartType === "line"
-                      ? "bg-background text-foreground shadow-sm font-semibold"
-                      : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  Plain Lines
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setChartType("area")}
-                  className={cn(
-                    "cursor-pointer rounded px-2.5 py-1 font-medium transition-all",
-                    chartType === "area"
-                      ? "bg-background text-foreground shadow-sm font-semibold"
-                      : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  Area
-                </button>
+                {(
+                  [
+                    { key: "line" as const, label: "Plain Lines", icon: LineChartIcon },
+                    { key: "area" as const, label: "Area", icon: Layers },
+                    { key: "bar" as const, label: "Bars", icon: BarChart3 },
+                  ]
+                ).map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setChartType(opt.key)}
+                    title={`View as ${opt.label.toLowerCase()}`}
+                    className={cn(
+                      "cursor-pointer flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition-all",
+                      chartType === opt.key
+                        ? "bg-background text-foreground shadow-sm font-semibold"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    <opt.icon className="h-3.5 w-3.5" />
+                    {opt.label}
+                  </button>
+                ))}
               </div>
 
               <Badge variant="outline" className="font-mono text-xs hidden sm:inline-flex">
@@ -630,41 +683,15 @@ export function RegionCustomerDrilldown({ className }: { className?: string }) {
                       className="text-[11px] text-muted-foreground"
                     />
                     <Tooltip
-                      content={({ active, payload, label }) => {
-                        if (!active || !payload || !payload.length) return null;
-                        const visiblePayload = payload.filter((p) => selectedKeys.includes(String(p.dataKey)));
-                        const totalVal = visiblePayload.reduce((sum, p) => sum + (Number(p.value) || 0), 0);
-                        return (
-                          <div className="rounded-lg border bg-background/95 p-3 shadow-xl backdrop-blur text-xs space-y-1.5 min-w-[200px]">
-                            <p className="font-semibold text-foreground border-b pb-1 font-mono">{label}</p>
-                            <div className="flex justify-between items-center font-bold text-foreground py-0.5">
-                              <span>Selected Total</span>
-                              <span className="font-mono">{fmtCurrency(totalVal)}</span>
-                            </div>
-                            <div className="space-y-1 max-h-[220px] overflow-y-auto pt-1 border-t">
-                              {visiblePayload
-                                .filter((p) => Number(p.value) > 0)
-                                .sort((a, b) => (Number(b.value) || 0) - (Number(a.value) || 0))
-                                .map((p) => {
-                                  const sk = data.seriesKeys.find((k) => k.key === p.dataKey);
-                                  const share = totalVal > 0 ? (Number(p.value) / totalVal) * 100 : 0;
-                                  return (
-                                    <div key={p.dataKey} className="flex items-center justify-between gap-3 text-muted-foreground">
-                                      <div className="flex items-center gap-1.5 truncate">
-                                        <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
-                                        <span className="truncate">{sk?.label || p.dataKey}</span>
-                                      </div>
-                                      <div className="flex items-center gap-1.5 font-mono shrink-0">
-                                        <span>{fmtCurrency(Number(p.value))}</span>
-                                        <span className="text-[10px] text-muted-foreground/70">({share.toFixed(0)}%)</span>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                            </div>
-                          </div>
-                        );
-                      }}
+                      content={(props: { active?: boolean; payload?: unknown[]; label?: string }) => (
+                        <CostSeriesTooltip
+                          active={props.active}
+                          payload={props.payload as any}
+                          label={props.label}
+                          selectedKeys={selectedKeys}
+                          seriesKeys={data.seriesKeys}
+                        />
+                      )}
                     />
                     {(data.seriesKeys || [])
                       .filter((sk) => selectedKeys.includes(sk.key))
@@ -683,7 +710,7 @@ export function RegionCustomerDrilldown({ className }: { className?: string }) {
                         />
                       ))}
                   </LineChart>
-                ) : (
+                ) : chartType === "area" ? (
                   <AreaChart data={data.timeseries} margin={{ top: 10, right: 16, left: -6, bottom: 0 }}>
                     <defs>
                       {(data.seriesKeys || []).map((sk) => (
@@ -713,41 +740,15 @@ export function RegionCustomerDrilldown({ className }: { className?: string }) {
                       className="text-[11px] text-muted-foreground"
                     />
                     <Tooltip
-                      content={({ active, payload, label }) => {
-                        if (!active || !payload || !payload.length) return null;
-                        const visiblePayload = payload.filter((p) => selectedKeys.includes(String(p.dataKey)));
-                        const totalVal = visiblePayload.reduce((sum, p) => sum + (Number(p.value) || 0), 0);
-                        return (
-                          <div className="rounded-lg border bg-background/95 p-3 shadow-xl backdrop-blur text-xs space-y-1.5 min-w-[200px]">
-                            <p className="font-semibold text-foreground border-b pb-1 font-mono">{label}</p>
-                            <div className="flex justify-between items-center font-bold text-foreground py-0.5">
-                              <span>Selected Total</span>
-                              <span className="font-mono">{fmtCurrency(totalVal)}</span>
-                            </div>
-                            <div className="space-y-1 max-h-[220px] overflow-y-auto pt-1 border-t">
-                              {visiblePayload
-                                .filter((p) => Number(p.value) > 0)
-                                .sort((a, b) => (Number(b.value) || 0) - (Number(a.value) || 0))
-                                .map((p) => {
-                                  const sk = data.seriesKeys.find((k) => k.key === p.dataKey);
-                                  const share = totalVal > 0 ? (Number(p.value) / totalVal) * 100 : 0;
-                                  return (
-                                    <div key={p.dataKey} className="flex items-center justify-between gap-3 text-muted-foreground">
-                                      <div className="flex items-center gap-1.5 truncate">
-                                        <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
-                                        <span className="truncate">{sk?.label || p.dataKey}</span>
-                                      </div>
-                                      <div className="flex items-center gap-1.5 font-mono shrink-0">
-                                        <span>{fmtCurrency(Number(p.value))}</span>
-                                        <span className="text-[10px] text-muted-foreground/70">({share.toFixed(0)}%)</span>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                            </div>
-                          </div>
-                        );
-                      }}
+                      content={(props: { active?: boolean; payload?: unknown[]; label?: string }) => (
+                        <CostSeriesTooltip
+                          active={props.active}
+                          payload={props.payload as any}
+                          label={props.label}
+                          selectedKeys={selectedKeys}
+                          seriesKeys={data.seriesKeys}
+                        />
+                      )}
                     />
                     {(data.seriesKeys || [])
                       .filter((sk) => selectedKeys.includes(sk.key))
@@ -764,6 +765,45 @@ export function RegionCustomerDrilldown({ className }: { className?: string }) {
                         />
                       ))}
                   </AreaChart>
+                ) : (
+                  <BarChart data={data.timeseries} margin={{ top: 10, right: 16, left: -6, bottom: 0 }} barCategoryGap="20%">
+                    <CartesianGrid
+                      stroke="currentColor"
+                      strokeOpacity={0.15}
+                      strokeWidth={1}
+                      vertical={false}
+                      horizontal
+                    />
+                    <XAxis
+                      dataKey="time"
+                      tickFormatter={(v: string) => (v.length > 10 ? v.slice(5, 16) : v.slice(5))}
+                      stroke="currentColor"
+                      className="text-[11px] text-muted-foreground"
+                      dy={5}
+                    />
+                    <YAxis
+                      tickFormatter={(v: number) => fmtCurrencyCompact(v)}
+                      stroke="currentColor"
+                      className="text-[11px] text-muted-foreground"
+                    />
+                    <Tooltip
+                      cursor={{ fill: "currentColor", opacity: 0.06 }}
+                      content={(props: { active?: boolean; payload?: unknown[]; label?: string }) => (
+                        <CostSeriesTooltip
+                          active={props.active}
+                          payload={props.payload as any}
+                          label={props.label}
+                          selectedKeys={selectedKeys}
+                          seriesKeys={data.seriesKeys}
+                        />
+                      )}
+                    />
+                    {(data.seriesKeys || [])
+                      .filter((sk) => selectedKeys.includes(sk.key))
+                      .map((sk) => (
+                        <Bar key={sk.key} dataKey={sk.key} name={sk.key} stackId="1" fill={sk.color} />
+                      ))}
+                  </BarChart>
                 )}
               </ResponsiveContainer>
             </div>

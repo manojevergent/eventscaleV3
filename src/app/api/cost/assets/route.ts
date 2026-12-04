@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listAssetsCost, getAssetDetail } from "@/lib/assets-cost";
+import { requireRole } from "@/lib/guard";
 
 export async function GET(request: NextRequest) {
+  const guard = await requireRole(request, "read.cost");
+  if (guard.denied) return guard.denied;
   const sp = request.nextUrl.searchParams;
   const asset = sp.get("asset");
   const filters = {

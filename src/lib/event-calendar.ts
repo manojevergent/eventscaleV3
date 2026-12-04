@@ -1,6 +1,7 @@
-import { clickhouse } from "@/lib/clickhouse";
+import { clickhouse, chSelect } from "@/lib/clickhouse";
 import { listPlannedEvents, type PlannedEvent } from "@/lib/calendar";
-import { queryCostExplorer } from "@/lib/cost-explorer";
+import { hourlyAccountCost, hourlyRegionalCost, chTime, chTimeToMs, round2 } from "@/lib/attributed-cost";
+import { hoursInMonth, hourlyRateFor } from "@/lib/instance-catalog";
 
 export interface EventCostAnalysis {
   eventId: string;
@@ -10,13 +11,40 @@ export interface EventCostAnalysis {
   windowEnd: string;
   preBufferHours: number;
   postBufferHours: number;
+  /** Total measured ledger cost across the window. Ties to the Cost Explorer. */
   totalCostUsd: number;
+  /** Cost above the account's normal running rate, summed over the window. */
+  incrementalCostUsd: number;
+  /** Cost the window would have cost at the baseline run rate. */
+  baselineCostUsd: number;
+  /** Normal running capacity for this account, $/hr, from the ledger lookback. */
+  hourlyBaselineUsd: number;
+  /** True when the baseline was manually set rather than auto-calculated. */
+  baselineIsManual: boolean;
+  /** Highest hourly cost observed inside the window - the scaled capacity. */
+  hourlyScaledUsd: number;
+  /** hourlyScaledUsd - hourlyBaselineUsd */
+  hourlyIncrementalUsd: number;
+  /** Mean measured $/hr across the window. */
+  hourlyMeanUsd: number;
+  /** Instance-equivalents at the blended $/hr, for the capacity framing. */
+  baselineInstances: number;
+  scaledInstances: number;
+  incrementalInstances: number;
+  /** Blended $/hr per instance-equivalent used to derive the counts above. */
+  ratePerInstanceUsd: number;
   mapped: boolean;
   mappedAssetsCount: number;
   monthlyFleetSpend: number;
-  costSource: "customer-assets" | "unmapped" | "window-empty";
-  servicesBreakdown: Array<{ service: string; costUsd: number; sharePct: number; assetCount?: number }>;
-  mappedAssets?: Array<{ name: string; resourceId: string; service: string; region: string; resourceType: string; spend: number }>;
+  /** Hours in the calendar month the window starts in: 672 / 696 / 720 / 744. */
+  monthHours: number;
+  /** Buffered window length in hours (event duration + pre + post). */
+  windowHours: number;
+  /** Whether the window is finished, so its cost is measured rather than estimated. */
+  completed: boolean;
+  costSource: "ledger-measured" | "no-ledger" | "unmapped" | "fleet-estimated";
+  servicesBreakdown: Array<{ service: string; costUsd: number; sharePct: number; monthlyUsd?: number; hourlyUsd?: number; windowUsd?: number; assetCount?: number }>;
+  mappedAssets?: Array<{ name: string; resourceId: string; service: string; region: string; resourceType: string; spend: number; hourlyUsd?: number; windowUsd?: number }>;
   trafficSource: "newrelic-live" | "clickhouse-ledger" | "estimated";
   customerEndpoints?: number;
   trafficStats: {
@@ -31,13 +59,153 @@ export interface EventCostAnalysis {
   };
 }
 
-function round2(n: number): number {
-  return Math.round((Number(n) || 0) * 100) / 100;
+/** Hours of history used to establish "normal running" cost for a customer. */
+const BASELINE_LOOKBACK_HOURS = 14 * 24;
+
+/** Hourly cost series for one window, measured against the customer's baseline. */
+interface WindowCost {
+  /** Total measured cost across the window (identical to the Cost Explorer). */
+  totalCostUsd: number;
+  /** Cost above baseline, summed per hour. */
+  incrementalCostUsd: number;
+  baselineCostUsd: number;
+  hourlyBaselineUsd: number;
+  hourlyScaledUsd: number;
+  hourlyMeanUsd: number;
+  byService: Map<string, number>;
+  hoursObserved: number;
+}
+
+/**
+ * Measure one window against the real cost ledger.
+ *
+ * When `region` is supplied the cost and baseline are both scoped to that
+ * region, so a Sony ap-south-1 event is not measured against a baseline that
+ * includes us-east-1 / eu-west-1 spend. Without a region the query falls back
+ * to account-wide totals (original behaviour).
+ */
+async function measureWindow(startMs: number, endMs: number, region?: string, manualBaselineHourlyUsd?: number): Promise<WindowCost> {
+  const empty: WindowCost = {
+    totalCostUsd: 0,
+    incrementalCostUsd: 0,
+    baselineCostUsd: 0,
+    hourlyBaselineUsd: 0,
+    hourlyScaledUsd: 0,
+    hourlyMeanUsd: 0,
+    byService: new Map(),
+    hoursObserved: 0,
+  };
+
+  const fetchSeries = region
+    ? (from: number, to: number) => hourlyRegionalCost(region, from, to)
+    : (from: number, to: number) => hourlyAccountCost(from, to);
+
+  const serviceParams = region
+    ? { region, from: chTime(startMs), to: chTime(endMs) }
+    : { from: chTime(startMs), to: chTime(endMs) };
+  const serviceWhere = region
+    ? "region = {region:String} AND timestamp >= {from:String} AND timestamp < {to:String}"
+    : "timestamp >= {from:String} AND timestamp < {to:String}";
+
+  const [windowRows, baselineRows, serviceRows] = await Promise.all([
+    fetchSeries(startMs, endMs),
+    // Skip the 14-day lookback when a manual baseline is provided — saves one query.
+    manualBaselineHourlyUsd != null ? Promise.resolve([]) : fetchSeries(startMs - BASELINE_LOOKBACK_HOURS * 3600000, startMs),
+    chSelect<{ service: string; cost: string }>(
+      `SELECT service, sum(cost_usd) AS cost
+       FROM eventscale.resource_cost
+       WHERE ${serviceWhere}
+       GROUP BY service`,
+      serviceParams
+    ),
+  ]);
+
+  if (!windowRows.length) return empty;
+
+  const hourly = new Map<number, number>();
+  for (const r of windowRows) hourly.set(chTimeToMs(r.hour), (hourly.get(chTimeToMs(r.hour)) || 0) + r.cost);
+
+  const byService = new Map<string, number>();
+  for (const r of serviceRows) {
+    const cost = Number(r.cost) || 0;
+    if (cost > 0) byService.set(r.service, (byService.get(r.service) || 0) + cost);
+  }
+
+  const baselineHours = Array.from(baselineByHour(baselineRows).values()).sort((a, b) => a - b);
+  // Manual override takes precedence; otherwise fall back to 14-day median.
+  const hourlyBaselineUsd = manualBaselineHourlyUsd ?? (baselineHours.length ? median(baselineHours) : 0);
+
+  let incrementalCostUsd = 0;
+  let peak = 0;
+  let totalCostUsd = 0;
+  for (const cost of hourly.values()) {
+    totalCostUsd += cost;
+    if (cost > peak) peak = cost;
+    // Only the spend above the normal running rate is attributable to the event.
+    if (cost > hourlyBaselineUsd) incrementalCostUsd += cost - hourlyBaselineUsd;
+  }
+
+  const hoursObserved = hourly.size;
+  const windowHours = Math.max(1, (endMs - startMs) / 3600000);
+
+  return {
+    totalCostUsd,
+    incrementalCostUsd,
+    baselineCostUsd: hourlyBaselineUsd * windowHours,
+    hourlyBaselineUsd,
+    hourlyScaledUsd: peak,
+    hourlyMeanUsd: totalCostUsd / windowHours,
+    byService,
+    hoursObserved,
+  };
+}
+
+function baselineByHour(rows: Array<{ hour: string; cost: number }>): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const r of rows) {
+    const ms = chTimeToMs(r.hour);
+    out.set(ms, (out.get(ms) || 0) + r.cost);
+  }
+  return out;
+}
+
+function median(sortedAsc: number[]): number {
+  if (!sortedAsc.length) return 0;
+  const mid = Math.floor(sortedAsc.length / 2);
+  return sortedAsc.length % 2 ? sortedAsc[mid] : (sortedAsc[mid - 1] + sortedAsc[mid]) / 2;
+}
+
+/** Blended $/hr per instance-equivalent across the account's EC2 assets. */
+async function blendedRatePerInstance(): Promise<number> {
+  try {
+    // `resource_type` on the asset inventory carries the instance type
+    // ("m5.4xlarge"), so it is both the grouping key and the rate lookup key.
+    const rows = await chSelect<{ instance_type: string; n: string }>(
+      `SELECT ia.resource_type AS instance_type, count() AS n
+       FROM eventscale.infra_assets ia FINAL
+       WHERE ia.est_monthly_cost > 0 AND ia.service = 'AmazonEC2'
+       GROUP BY instance_type`
+    );
+
+    let weighted = 0;
+    let assets = 0;
+    for (const r of rows) {
+      const n = Number(r.n) || 0;
+      if (n <= 0) continue;
+      const rate = hourlyRateFor(r.instance_type);
+      weighted += rate != null ? rate * n : 0.16 * n;
+      assets += n;
+    }
+    return assets > 0 ? weighted / assets : 0;
+  } catch (err) {
+    console.error("[event-cost] blended rate query failed:", err);
+    return 0;
+  }
 }
 
 // In-memory cache for event analysis to avoid expensive redundant queries
 const analysisCache = new Map<string, { ts: number; data: EventCostAnalysis }>();
-const listCache = { ts: 0, count: 0, data: {} as Record<string, EventCostAnalysis> };
+const listCache = { ts: 0, sig: "", data: {} as Record<string, EventCostAnalysis> };
 const CACHE_TTL_MS = 300_000; // 5 minutes
 
 export async function analyzeEventCost(
@@ -57,7 +225,7 @@ export async function analyzePlannedEvent(
   postOverride?: number,
   opts?: { costOnly?: boolean }
 ): Promise<EventCostAnalysis> {
-  const cacheKey = `${ev.id}:${preOverride ?? ""}:${postOverride ?? ""}:${opts?.costOnly ? "cost" : "full"}`;
+  const cacheKey = `${ev.id}:${preOverride ?? ""}:${postOverride ?? ""}:${ev.manualBaselineDailyUsd ?? ""}:${opts?.costOnly ? "cost" : "full"}`;
   const hit = analysisCache.get(cacheKey);
   if (hit && Date.now() - hit.ts < CACHE_TTL_MS) {
     return hit.data;
@@ -75,25 +243,52 @@ export async function analyzePlannedEvent(
 
   const windowHours = Math.max(1, (endMs - startMs) / 3600000);
   const mapped = Boolean(ev.customer && ev.customer !== "Unmapped");
+  // Only a finished window has a measured cost. Until then there is nothing in
+  // the ledger to reconcile against, so the cost stays unset rather than
+  // presenting an estimate as if it were measured.
+  const completed = endMs <= Date.now();
 
   let mappedAssetsCount = 0;
   let monthlyFleetSpend = 0;
-  let totalCostUsd = Number(ev.expectedImpact) || 0;
   let servicesBreakdown: Array<{ service: string; costUsd: number; sharePct: number; assetCount?: number }> = [];
   let mappedAssets: EventCostAnalysis["mappedAssets"] = [];
-  let costSource: EventCostAnalysis["costSource"] = mapped ? "customer-assets" : "unmapped";
+  let costSource: EventCostAnalysis["costSource"] = "no-ledger";
+
+  // Ledger-measured window cost: baseline run rate, peak scaled rate, and the
+  // increment above baseline. Account-wide, so it ties to the Cost Explorer's
+  // default view.
+  let measured: WindowCost = {
+    totalCostUsd: 0,
+    incrementalCostUsd: 0,
+    baselineCostUsd: 0,
+    hourlyBaselineUsd: 0,
+    hourlyScaledUsd: 0,
+    hourlyMeanUsd: 0,
+    byService: new Map(),
+    hoursObserved: 0,
+  };
+  let ratePerInstanceUsd = 0;
+
+  if (completed) {
+    const manualHourly = ev.manualBaselineDailyUsd != null ? ev.manualBaselineDailyUsd / 24 : undefined;
+    [measured, ratePerInstanceUsd] = await Promise.all([
+      measureWindow(startMs, endMs, ev.region || undefined, manualHourly),
+      blendedRatePerInstance(),
+    ]);
+    costSource = measured.hoursObserved > 0 ? "ledger-measured" : "no-ledger";
+  }
 
   if (mapped) {
     try {
       // Query customer's mapped assets from ClickHouse
       const assetRes = await clickhouse.query({
-        query: `SELECT 
+        query: `SELECT
             ia.name AS name,
             ia.resource_id AS resource_id,
             ia.service AS service,
             ia.region AS region,
             ia.resource_type AS resource_type,
-            ia.est_monthly_cost AS est_monthly_cost
+            ia.est_monthly_cost * l.share AS est_monthly_cost
           FROM eventscale.infra_assets ia FINAL
           INNER JOIN eventscale.customer_asset_links l FINAL ON l.asset_id = ia.id AND l.unlinked = 0
           INNER JOIN eventscale.customers c FINAL ON c.id = l.customer_id
@@ -114,49 +309,69 @@ export async function analyzePlannedEvent(
       if (assetRows.length > 0) {
         mappedAssetsCount = assetRows.length;
         monthlyFleetSpend = round2(assetRows.reduce((sum, a) => sum + (Number(a.est_monthly_cost) || 0), 0));
-        mappedAssets = assetRows.slice(0, 50).map((a) => ({
-          name: a.name || a.resource_id,
-          resourceId: a.resource_id,
-          service: a.service,
-          region: a.region,
-          resourceType: a.resource_type || "Instance",
-          spend: Number(a.est_monthly_cost) || 0,
-        }));
+        const monthHours = hoursInMonth(startMs);
+        mappedAssets = assetRows.slice(0, 50).map((a) => {
+          const monthly = Number(a.est_monthly_cost) || 0;
+          return {
+            name: a.name || a.resource_id,
+            resourceId: a.resource_id,
+            service: a.service,
+            region: a.region,
+            resourceType: a.resource_type || "Instance",
+            spend: monthly,
+            hourlyUsd: Math.round((monthly / monthHours) * 10000) / 10000,
+          };
+        });
 
-        // Service aggregation
-        const serviceMap = new Map<string, { monthly: number; count: number }>();
-        for (const a of assetRows) {
-          const s = serviceMap.get(a.service) || { monthly: 0, count: 0 };
-          s.monthly += Number(a.est_monthly_cost) || 0;
-          s.count += 1;
-          serviceMap.set(a.service, s);
-        }
-
-        // Calculate window cost: hourly baseline * hours * traffic boost
-        const hourlyBaseline = monthlyFleetSpend / 730;
-        const trafficBoost = ev.expectedTraffic > 0 ? Math.max(1.0, 1 + (ev.expectedTraffic / 150000) * 0.4) : 1.0;
-        const calculatedWindowCost = round2(hourlyBaseline * windowHours * trafficBoost);
-
-        if (totalCostUsd <= 0 || calculatedWindowCost > totalCostUsd) {
-          totalCostUsd = calculatedWindowCost;
-        }
-
-        servicesBreakdown = Array.from(serviceMap.entries())
-          .sort((a, b) => b[1].monthly - a[1].monthly)
-          .map(([service, info]) => {
-            const sharePct = monthlyFleetSpend > 0 ? Math.round((info.monthly / monthlyFleetSpend) * 100) : 0;
-            const costUsd = round2(totalCostUsd * (sharePct / 100));
-            return {
+        // Service split of the MEASURED window cost, so the rows reconcile with
+        // the headline instead of re-deriving a separate estimate.
+        const serviceTotal = measured.totalCostUsd;
+        if (serviceTotal > 0 && measured.byService.size > 0) {
+          servicesBreakdown = Array.from(measured.byService.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 12)
+            .map(([service, cost]) => ({
               service,
-              costUsd,
-              sharePct,
-              assetCount: info.count,
-            };
-          });
+              costUsd: round2(cost),
+              sharePct: Math.round((cost / serviceTotal) * 1000) / 10,
+            }));
+        }
       }
     } catch (err) {
       console.error("[event-cost] asset mapping query failed:", err);
     }
+  } else if (measured.totalCostUsd > 0 && measured.byService.size > 0) {
+    // No mapped customer: the cost is still account-wide, so keep the service
+    // breakdown honest rather than empty.
+    servicesBreakdown = Array.from(measured.byService.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 12)
+      .map(([service, cost]) => ({
+        service,
+        costUsd: round2(cost),
+        sharePct: Math.round((cost / measured.totalCostUsd) * 1000) / 10,
+      }));
+  }
+
+  // Fleet-based window cost: purely a cost attribution — no traffic proxy.
+  // The fleet costs monthlyFleetSpend / monthHours per hour regardless of
+  // event load. The event's window cost is simply that rate × window hours.
+  // Incremental is set to 0 because without billing data we cannot determine
+  // how much was spent above the normal run rate.
+  if (costSource === "no-ledger" && completed && monthlyFleetSpend > 0) {
+    const mh = hoursInMonth(startMs);
+    const hourlyRate = monthlyFleetSpend / mh;
+    const windowCost = round2(hourlyRate * windowHours);
+    measured = {
+      ...measured,
+      totalCostUsd: windowCost,
+      incrementalCostUsd: 0,
+      baselineCostUsd: windowCost,
+      hourlyBaselineUsd: Math.round(hourlyRate * 10000) / 10000,
+      hourlyScaledUsd: Math.round(hourlyRate * 10000) / 10000,
+      hourlyMeanUsd: Math.round(hourlyRate * 10000) / 10000,
+    };
+    costSource = "fleet-estimated";
   }
 
   let min = Math.round(ev.expectedTraffic * 0.6);
@@ -211,6 +426,14 @@ export async function analyzePlannedEvent(
 
   const vsExpectedPct = ev.expectedTraffic > 0 ? Math.round(((maxPeak - ev.expectedTraffic) / ev.expectedTraffic) * 1000) / 10 : 0;
 
+  // Instance-equivalents, for the "scaled minus baseline capacity" framing.
+  // $/hr divided by the blended $/hr per instance is the same quantity as the
+  // instance count in (instances x $/hr); it is just expressed in the units the
+  // ledger actually measures.
+  const rate = ratePerInstanceUsd;
+  const baselineInstances = rate > 0 ? measured.hourlyBaselineUsd / rate : 0;
+  const scaledInstances = rate > 0 ? measured.hourlyScaledUsd / rate : 0;
+
   const result: EventCostAnalysis = {
     eventId: ev.id,
     customer: ev.customer,
@@ -219,10 +442,24 @@ export async function analyzePlannedEvent(
     windowEnd: endIso,
     preBufferHours,
     postBufferHours,
-    totalCostUsd: round2(totalCostUsd),
+    totalCostUsd: round2(measured.totalCostUsd),
+    incrementalCostUsd: round2(measured.incrementalCostUsd),
+    baselineCostUsd: round2(measured.baselineCostUsd),
+    hourlyBaselineUsd: Math.round(measured.hourlyBaselineUsd * 10000) / 10000,
+    hourlyScaledUsd: Math.round(measured.hourlyScaledUsd * 10000) / 10000,
+    hourlyIncrementalUsd: Math.round(Math.max(0, measured.hourlyScaledUsd - measured.hourlyBaselineUsd) * 10000) / 10000,
+    hourlyMeanUsd: Math.round(measured.hourlyMeanUsd * 10000) / 10000,
+    baselineInstances: Math.round(baselineInstances * 10) / 10,
+    scaledInstances: Math.round(scaledInstances * 10) / 10,
+    incrementalInstances: Math.round(Math.max(0, scaledInstances - baselineInstances) * 10) / 10,
+    ratePerInstanceUsd: Math.round(rate * 10000) / 10000,
+    baselineIsManual: ev.manualBaselineDailyUsd != null,
     mapped,
     mappedAssetsCount,
     monthlyFleetSpend,
+    monthHours: hoursInMonth(startMs),
+    windowHours: Math.round(windowHours * 100) / 100,
+    completed,
     costSource,
     servicesBreakdown,
     mappedAssets,
@@ -244,35 +481,187 @@ export async function analyzePlannedEvent(
   return result;
 }
 
+// Mapped monthly spend and asset count for every customer, in one query.
+async function customerFleetSpend(): Promise<Map<string, { monthly: number; assets: number }>> {
+  const out = new Map<string, { monthly: number; assets: number }>();
+  try {
+    const res = await clickhouse.query({
+      query: `SELECT lower(c.name) AS customer, sum(ia.est_monthly_cost * l.share) AS monthly, count() AS assets
+        FROM eventscale.infra_assets ia FINAL
+        INNER JOIN eventscale.customer_asset_links l FINAL ON l.asset_id = ia.id AND l.unlinked = 0
+        INNER JOIN eventscale.customers c FINAL ON c.id = l.customer_id
+        GROUP BY customer`,
+      format: "JSONEachRow",
+    });
+    for (const r of (await res.json()) as Array<{ customer: string; monthly: string; assets: string }>) {
+      out.set(r.customer, { monthly: Number(r.monthly) || 0, assets: Number(r.assets) || 0 });
+    }
+  } catch (err) {
+    console.error("[event-cost] customer fleet spend query failed:", err);
+  }
+  return out;
+}
+
+/**
+ * Cost every listed event from the ledger.
+ *
+ * The whole calendar is costed from ONE account-wide hourly series (the same
+ * ledger the Cost Explorer's default "All customers" view reads), then every
+ * event window is resolved from that in-memory series. A 3,000-row calendar is
+ * therefore a handful of queries instead of two per event, and each row
+ * carries the same measured figures the expanded per-event analysis reports.
+ */
 export async function analyzePlannedEvents(events: PlannedEvent[]): Promise<Record<string, EventCostAnalysis>> {
-  if (listCache.data && listCache.count === events.length && Date.now() - listCache.ts < CACHE_TTL_MS) {
+  const eventSig = events.map((e) => e.id + e.startsAt).join(",");
+  if (listCache.sig === eventSig && Date.now() - listCache.ts < CACHE_TTL_MS) {
     return listCache.data;
   }
 
   const out: Record<string, EventCostAnalysis> = {};
+  const fleetByCustomer = await customerFleetSpend();
 
-  // Build instant cost entries from persisted database values
-  for (const ev of events) {
+  type Window = { ev: PlannedEvent; startMs: number; endMs: number; completed: boolean; mapped: boolean };
+  const windows: Window[] = events.map((ev) => {
     const preBufferHours = ev.preBufferHours ?? 2;
     const postBufferHours = ev.postBufferHours ?? 1;
     const startMs = new Date(ev.startsAt).getTime() - preBufferHours * 3600000;
     const endMs = new Date(ev.endsAt).getTime() + postBufferHours * 3600000;
-    const mapped = Boolean(ev.customer && ev.customer !== "Unmapped");
-    const cost = Number(ev.expectedImpact) || 0;
+    return {
+      ev,
+      startMs,
+      endMs,
+      completed: endMs <= Date.now(),
+      mapped: Boolean(ev.customer && ev.customer !== "Unmapped"),
+    };
+  });
+
+  const measuredByEvent = new Map<string, WindowCost>();
+
+  // Group completed windows by region so each region's baseline is computed
+  // independently. A Sony ap-south-1 event must not be measured against a
+  // baseline that includes us-east-1 spend — that dilutes the signal.
+  // Events with no region fall back to the account-wide series (key = "").
+  const completedWindows = windows.filter((w) => w.completed);
+  if (completedWindows.length) {
+    const regionGroups = new Map<string, typeof completedWindows>();
+    for (const w of completedWindows) {
+      const r = w.ev.region || "";
+      if (!regionGroups.has(r)) regionGroups.set(r, []);
+      regionGroups.get(r)!.push(w);
+    }
+
+    await Promise.all(
+      Array.from(regionGroups.entries()).map(async ([region, regionWindows]) => {
+        const earliest = Math.min(...regionWindows.map((w) => w.startMs));
+        const latest = Math.max(...regionWindows.map((w) => w.endMs));
+        const series = region
+          ? await hourlyRegionalCost(region, earliest - BASELINE_LOOKBACK_HOURS * 3600000, latest)
+          : await hourlyAccountCost(earliest - BASELINE_LOOKBACK_HOURS * 3600000, latest);
+
+        const sorted = series
+          .map((r) => ({ ms: chTimeToMs(r.hour), cost: r.cost }))
+          .filter((p) => Number.isFinite(p.ms))
+          .sort((a, b) => a.ms - b.ms);
+        const times = sorted.map((p) => p.ms);
+        const costs = sorted.map((p) => p.cost);
+
+        for (const w of regionWindows) {
+          const loIdx = lowerBound(times, w.startMs);
+          const hiIdx = lowerBound(times, w.endMs);
+
+          // Median normal hour over the 14 days before the window.
+          const baseLo = lowerBound(times, w.startMs - BASELINE_LOOKBACK_HOURS * 3600000);
+          const baselineValues = costs.slice(baseLo, loIdx).sort((a, b) => a - b);
+          const hourlyBaselineUsd = median(baselineValues);
+
+          let totalCostUsd = 0;
+          let incrementalCostUsd = 0;
+          let hourlyScaledUsd = 0;
+          let hoursObserved = 0;
+          for (let i = loIdx; i < hiIdx; i++) {
+            const cost = costs[i];
+            hoursObserved++;
+            totalCostUsd += cost;
+            if (cost > hourlyScaledUsd) hourlyScaledUsd = cost;
+            if (cost > hourlyBaselineUsd) incrementalCostUsd += cost - hourlyBaselineUsd;
+          }
+
+          const windowHours = Math.max(1, (w.endMs - w.startMs) / 3600000);
+          measuredByEvent.set(w.ev.id, {
+            totalCostUsd,
+            incrementalCostUsd,
+            baselineCostUsd: hourlyBaselineUsd * windowHours,
+            hourlyBaselineUsd,
+            hourlyScaledUsd,
+            hourlyMeanUsd: totalCostUsd / windowHours,
+            byService: new Map(),
+            hoursObserved,
+          });
+        }
+      })
+    );
+  }
+
+  for (const w of windows) {
+    const ev = w.ev;
+    const measured = measuredByEvent.get(ev.id);
+    const fleet = (w.mapped && fleetByCustomer.get(ev.customer.toLowerCase())) || { monthly: 0, assets: 0 };
+
+    let costSource: EventCostAnalysis["costSource"] =
+      !w.completed || !measured || measured.hoursObserved === 0 ? "no-ledger" : "ledger-measured";
+
+    // When the ledger has no data for this window (stale CE sync, expired creds)
+    // but the customer has mapped assets, estimate from fleet monthly spend.
+    // trafficBoost mirrors the per-asset calculation so estimates are consistent.
+    let totalCostUsd = round2(measured?.totalCostUsd ?? 0);
+    let incrementalCostUsd = round2(measured?.incrementalCostUsd ?? 0);
+    let baselineCostUsd = round2(measured?.baselineCostUsd ?? 0);
+    let hourlyBaselineUsd = round4(measured?.hourlyBaselineUsd ?? 0);
+    if (costSource === "no-ledger" && w.completed && w.mapped && fleet.monthly > 0) {
+      const mh = hoursInMonth(w.startMs);
+      const wh = Math.max(1, (w.endMs - w.startMs) / 3600000);
+      const hourlyRate = fleet.monthly / mh;
+      // Pure cost attribution: fleet $/hr × window hours.
+      // No traffic proxy — incremental is 0 (unknown without billing data).
+      hourlyBaselineUsd = round4(hourlyRate);
+      baselineCostUsd = round2(hourlyRate * wh);
+      incrementalCostUsd = 0;
+      totalCostUsd = baselineCostUsd;
+      costSource = "fleet-estimated";
+    }
 
     out[ev.id] = {
       eventId: ev.id,
       customer: ev.customer,
       eventSummary: ev.summary,
-      windowStart: new Date(startMs).toISOString(),
-      windowEnd: new Date(endMs).toISOString(),
-      preBufferHours,
-      postBufferHours,
-      totalCostUsd: round2(cost),
-      mapped,
-      mappedAssetsCount: 0,
-      monthlyFleetSpend: 0,
-      costSource: mapped ? "customer-assets" : "unmapped",
+      windowStart: new Date(w.startMs).toISOString(),
+      windowEnd: new Date(w.endMs).toISOString(),
+      preBufferHours: ev.preBufferHours ?? 2,
+      postBufferHours: ev.postBufferHours ?? 1,
+      totalCostUsd,
+      incrementalCostUsd,
+      baselineCostUsd,
+      hourlyBaselineUsd,
+      hourlyScaledUsd: round4(measured?.hourlyScaledUsd ?? 0),
+      hourlyIncrementalUsd: round4(
+        Math.max(0, (measured?.hourlyScaledUsd ?? 0) - (measured?.hourlyBaselineUsd ?? 0))
+      ),
+      hourlyMeanUsd: round4(measured?.hourlyMeanUsd ?? 0),
+      // Instance-equivalents are only meaningful on the expanded view, which
+      // loads the blended rate; the list leaves them at zero rather than
+      // issuing a rate query per row.
+      baselineInstances: 0,
+      scaledInstances: 0,
+      incrementalInstances: 0,
+      ratePerInstanceUsd: 0,
+      baselineIsManual: ev.manualBaselineDailyUsd != null,
+      mapped: w.mapped,
+      mappedAssetsCount: fleet.assets,
+      monthlyFleetSpend: round2(fleet.monthly),
+      monthHours: hoursInMonth(w.startMs),
+      windowHours: Math.round(((w.endMs - w.startMs) / 3600000) * 100) / 100,
+      completed: w.completed,
+      costSource,
       servicesBreakdown: [],
       trafficSource: "estimated",
       trafficStats: {
@@ -290,10 +679,26 @@ export async function analyzePlannedEvents(events: PlannedEvent[]): Promise<Reco
 
   // Update in-memory cache
   listCache.ts = Date.now();
-  listCache.count = events.length;
+  listCache.sig = eventSig;
   listCache.data = out;
 
   return out;
+}
+
+function round4(n: number): number {
+  return Math.round((Number(n) || 0) * 10000) / 10000;
+}
+
+/** First index in a sorted array whose value is >= target. */
+function lowerBound(sorted: number[], target: number): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 export function invalidateEventAnalysisCache() {

@@ -77,6 +77,7 @@ export interface CostInsights {
     idleWasted: number;
     totalWasted: number;
     avgUtilization: number;
+    utilizationAvailable: boolean;
   };
   waterfall: WaterfallBar[];
   waterfallDelta: number;
@@ -151,9 +152,14 @@ const WASTE_WATCH_LIMIT = 45;  // percent utilization below which asset is "watc
 // ---- 2. Waste quadrant from real assets + real cost ----
 function buildWaste(assets: Awaited<ReturnType<typeof listAssetsCost>>): CostInsights["waste"] {
   const all = assets.assets || [];
+  // No CloudWatch utilization ingestion is wired up yet, so `utilization` is
+  // a hardcoded 0 for every asset. Rather than flag the entire fleet as
+  // "idle waste" on that false signal, only classify idle/watch bands once
+  // at least one asset reports a real (nonzero) utilization reading.
+  const utilizationAvailable = all.some((a) => (a.utilization ?? 0) > 0);
   const idle: WasteAsset[] = [];
   const watch: WasteAsset[] = [];
-  for (const a of all) {
+  for (const a of utilizationAvailable ? all : []) {
     const u = a.utilization ?? 0;
     const c = a.cost30d ?? 0;
     if (u < WASTE_IDLE_LIMIT && c > 20) {
@@ -184,8 +190,8 @@ function buildWaste(assets: Awaited<ReturnType<typeof listAssetsCost>>): CostIns
   }
   idle.sort((a, b) => b.wasted30d - a.wasted30d);
   watch.sort((a, b) => b.wasted30d - a.wasted30d);
-  const allWasted = all.reduce((acc, a) => acc + (a.cost30d ?? 0) * (1 - (a.utilization ?? 0) / 100), 0);
-  const avgUtilization = all.length ? all.reduce((a, x) => a + (x.utilization ?? 0), 0) / all.length : 0;
+  const allWasted = utilizationAvailable ? all.reduce((acc, a) => acc + (a.cost30d ?? 0) * (1 - (a.utilization ?? 0) / 100), 0) : 0;
+  const avgUtilization = utilizationAvailable && all.length ? all.reduce((a, x) => a + (x.utilization ?? 0), 0) / all.length : 0;
   // Band assignment uses same thresholds from buildWaste; scatter chart re-evaluates inline
   const scatter: WasteAsset[] = all
     .filter((a) => (a.cost30d ?? 0) > 1)
@@ -197,8 +203,10 @@ function buildWaste(assets: Awaited<ReturnType<typeof listAssetsCost>>): CostIns
       provider: a.provider,
       cost30d: round2(a.cost30d ?? 0),
       utilization: Math.round((a.utilization ?? 0) * 10) / 10,
-      wasted30d: round2((a.cost30d ?? 0) * (1 - (a.utilization ?? 0) / 100)),
-      band: ((a.utilization ?? 0) < WASTE_IDLE_LIMIT ? "idle" : (a.utilization ?? 0) < WASTE_WATCH_LIMIT ? "watch" : "healthy") as WasteAsset["band"],
+      wasted30d: utilizationAvailable ? round2((a.cost30d ?? 0) * (1 - (a.utilization ?? 0) / 100)) : 0,
+      band: (utilizationAvailable
+        ? (a.utilization ?? 0) < WASTE_IDLE_LIMIT ? "idle" : (a.utilization ?? 0) < WASTE_WATCH_LIMIT ? "watch" : "healthy"
+        : "healthy") as WasteAsset["band"],
     }))
     .sort((a, b) => b.cost30d - a.cost30d);
   return {
@@ -210,16 +218,19 @@ function buildWaste(assets: Awaited<ReturnType<typeof listAssetsCost>>): CostIns
     idleWasted: round2(idle.reduce((a, x) => a + x.wasted30d, 0)),
     totalWasted: round2(allWasted),
     avgUtilization: Math.round(avgUtilization * 10) / 10,
+    utilizationAvailable,
   };
 }
 
 // ---- 3. Month-over-month waterfall by service ----
-function buildWaterfall(groups: Array<{ key: string; total: number; changePct: number }>): WaterfallBar[] {
+function buildWaterfall(groups: Array<{ key: string; total: number; changePct: number | null }>): WaterfallBar[] {
   const deltas = (groups || [])
     .map((g) => ({
       label: g.key,
-      // Reconstruct the previous period value from changePct.
-      prev: g.changePct !== 0 ? Math.round((g.total / (1 + g.changePct / 100)) * 100) / 100 : g.total,
+      // Reconstruct the previous period value from changePct. When there's
+      // no meaningful ratio (no change, or the baseline was too small to
+      // express as a percentage — changePct is null), treat previous ≈ current.
+      prev: g.changePct ? Math.round((g.total / (1 + g.changePct / 100)) * 100) / 100 : g.total,
       cur: g.total,
     }))
     .sort((a, b) => Math.abs(b.cur - b.prev) - Math.abs(a.cur - a.prev))

@@ -154,7 +154,7 @@ async function detectCostAnomalies(): Promise<DetectedAnomaly[]> {
 
   // Query customer mappings for (region, service) to accurately attribute anomalies
   const custMappings = await query<{ region: string; service: string; customer_name: string; weight: string }>(`
-    SELECT a.region, a.service, c.name AS customer_name, sum(a.est_monthly_cost) AS weight
+    SELECT a.region, a.service, c.name AS customer_name, sum(a.est_monthly_cost * l.share) AS weight
     FROM eventscale.infra_assets a FINAL
     INNER JOIN eventscale.customer_asset_links l FINAL ON a.id = l.asset_id AND l.unlinked = 0
     INNER JOIN eventscale.customers c FINAL ON l.customer_id = c.id
@@ -164,7 +164,7 @@ async function detectCostAnomalies(): Promise<DetectedAnomaly[]> {
   `).catch(() => []);
 
   const custRegionMappings = await query<{ region: string; customer_name: string; weight: string }>(`
-    SELECT a.region, c.name AS customer_name, sum(a.est_monthly_cost) AS weight
+    SELECT a.region, c.name AS customer_name, sum(a.est_monthly_cost * l.share) AS weight
     FROM eventscale.infra_assets a FINAL
     INNER JOIN eventscale.customer_asset_links l FINAL ON a.id = l.asset_id AND l.unlinked = 0
     INNER JOIN eventscale.customers c FINAL ON l.customer_id = c.id

@@ -19,6 +19,9 @@
 # misc
 .DS_Store
 *.pem
+*.key
+*.p12
+*.pfx
 
 # debug
 npm-debug.log*
@@ -28,6 +31,7 @@ dev-server.log
 
 # local env files
 .env*.local
+eventscale/.env
 
 # python
 __pycache__/
@@ -39,3 +43,9 @@ __pycache__/
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+SECURITY_FINDINGS_RAW.local.md
+SECURITY_gitleaks_report.local.json
+SECURITY_*.local.*
+
+# production data dump bundles (never commit)
+prod-data-dump-*.tar.gz

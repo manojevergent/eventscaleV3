@@ -34,11 +34,11 @@ const QUICK_LINKS: Array<{ name: string; href: string; desc: string; icon: Lucid
 interface CostData {
   total: number;
   previousTotal: number;
-  changePct: number;
+  changePct: number | null;
   dailyAverage: number;
   forecastNext30: number;
   series: Array<{ time: string; total: number; forecast?: number }>;
-  groups: Array<{ key: string; total: number; changePct: number; share: number; spark: number[] }>;
+  groups: Array<{ key: string; total: number; changePct: number | null; share: number; spark: number[] }>;
   anomalies: Array<{ date: string; key: string; deviation: number; severity: string }>;
   accounts: Array<{ id: string; name: string; provider: string; status: string; total: number; monthlyRunRate: number }>;
 }
@@ -137,7 +137,7 @@ export default function OverviewPage() {
         <MetricCard
           title={`Cloud Spend (${timeframeLabel})`}
           value={fmtCurrencyCompact(cost?.total || 0)}
-          delta={cost ? Math.abs(cost.changePct) : null}
+          delta={cost?.changePct != null ? Math.abs(cost.changePct) : null}
           sub={`vs previous ${daysSpan}d`}
           icon={DollarSign}
           spark={cost?.series?.filter((p) => p.forecast == null).map((p) => p.total)}

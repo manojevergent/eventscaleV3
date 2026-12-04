@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState, useMemo } from "react";
+import { useTimeTravel } from "@/lib/use-time-travel";
 import Link from "next/link";
 import { CalendarRange, Clock3, Zap, RefreshCw, ChevronRight, ChevronDown, Layers, Server, Plus, X, FileDown, FileText, Info } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -29,6 +30,7 @@ interface PlannedEvent {
   expectedImpact: number;
   preBufferHours: number;
   postBufferHours: number;
+  manualBaselineDailyUsd: number | null;
   source: string;
   status: "upcoming" | "active" | "past";
   windowCostUsd?: number;
@@ -60,6 +62,7 @@ interface EventCostAnalysis {
   monthHours?: number;
   windowHours?: number;
   hourlyBaselineUsd?: number;
+  baselineIsManual?: boolean;
   costSource?: "ledger-measured" | "no-ledger" | "unmapped" | "customer-assets" | "window-empty" | "fleet-estimated";
   servicesBreakdown: Array<{ service: string; costUsd: number; sharePct: number; monthlyUsd?: number; hourlyUsd?: number; windowUsd?: number; assetCount?: number }>;
   mappedAssets?: Array<{ name: string; resourceId: string; service: string; region: string; resourceType: string; spend: number; hourlyUsd?: number; windowUsd?: number }>;
@@ -104,6 +107,7 @@ interface UnmatchedProbe {
 }
 
 export default function PlannedEventsPage() {
+  const { from: periodFrom, to: periodTo, label: periodLabel } = useTimeTravel();
   const [events, setEvents] = useState<PlannedEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<"scheduled" | "upcoming" | "active" | "past">("past");
@@ -114,6 +118,9 @@ export default function PlannedEventsPage() {
   // Per-event buffers being edited (staged until Apply; persisted via PATCH).
   const [bufferDrafts, setBufferDrafts] = useState<Record<string, { pre: number; post: number }>>({});
   const [savingBuffers, setSavingBuffers] = useState<string | null>(null);
+  // Per-event manual baseline drafts ($/day string; empty = use auto).
+  const [baselineDrafts, setBaselineDrafts] = useState<Record<string, string>>({});
+  const [savingBaseline, setSavingBaseline] = useState<string | null>(null);
   const [calendarDialogOpen, setCalendarDialogOpen] = useState(false);
   const [icsInput, setIcsInput] = useState("");
   const [connecting, setConnecting] = useState(false);
@@ -363,14 +370,22 @@ export default function PlannedEventsPage() {
   }, [events]);
 
   const filteredEvents = useMemo(() => {
+    const fromMs = new Date(periodFrom).getTime();
+    const toMs = new Date(periodTo + "T23:59:59Z").getTime();
     return events.filter((e) => {
       if (selectedCustomer !== "all" && e.customer !== selectedCustomer) return false;
       if (tab === "scheduled" || tab === "upcoming") return e.status === "upcoming";
       if (tab === "active") return e.status === "active";
-      if (tab === "past") return e.status === "past";
+      if (tab === "past") {
+        if (e.status !== "past") return false;
+        // Filter past events by the global period selector so the incremental
+        // cost summary reflects the selected time window.
+        const startMs = new Date(e.startsAt).getTime();
+        return startMs >= fromMs && startMs <= toMs;
+      }
       return true;
     });
-  }, [events, tab, selectedCustomer]);
+  }, [events, tab, selectedCustomer, periodFrom, periodTo]);
 
   async function runAnalysis(ev: PlannedEvent, pre: number, post: number) {
     setAnalyzingId(ev.id);
@@ -419,6 +434,31 @@ export default function PlannedEventsPage() {
       toast.error("Failed to save window", { description: e instanceof Error ? e.message : "Unknown error" });
     } finally {
       setSavingBuffers(null);
+    }
+  }
+
+  // Save or clear the manual baseline for one event, then re-analyze.
+  async function applyBaseline(ev: PlannedEvent, dailyUsd: number | null) {
+    setSavingBaseline(ev.id);
+    try {
+      const res = await fetch("/api/calendar/events", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ eventId: ev.id, manualBaselineDailyUsd: dailyUsd }),
+      });
+      const json = await res.json();
+      if (!json.ok && json.error) throw new Error(json.error);
+      toast.success(dailyUsd === null ? "Reverted to auto baseline" : "Manual baseline saved", {
+        description: dailyUsd === null ? "Will use 14-day median going forward." : `$${dailyUsd}/day → $${(dailyUsd / 24).toFixed(4)}/hr`,
+      });
+      setEvents((prev) => prev.map((e) => (e.id === ev.id ? { ...e, manualBaselineDailyUsd: dailyUsd } : e)));
+      // Bust cached analysis so the new baseline is applied.
+      setAnalysisMap((prev) => { const next = { ...prev }; delete next[ev.id]; return next; });
+      await runAnalysis({ ...ev, manualBaselineDailyUsd: dailyUsd }, bufferDrafts[ev.id]?.pre ?? ev.preBufferHours ?? 2, bufferDrafts[ev.id]?.post ?? ev.postBufferHours ?? 1);
+    } catch (e: unknown) {
+      toast.error("Failed to save baseline", { description: e instanceof Error ? e.message : "Unknown error" });
+    } finally {
+      setSavingBaseline(null);
     }
   }
 
@@ -647,7 +687,9 @@ export default function PlannedEventsPage() {
               )}
             </p>
           </div>
-          <p className="text-[11px] text-muted-foreground mt-1">Spend above each customer&rsquo;s normal running rate.</p>
+          <p className="text-[11px] text-muted-foreground mt-1">
+            Spend above normal running rate · <span className="font-medium text-foreground">{periodLabel}</span>
+          </p>
         </Card>
       </div>
 
@@ -836,7 +878,10 @@ export default function PlannedEventsPage() {
                                               <p className="font-semibold text-white">Measured from billing ledger</p>
                                               <p className="text-blue-100">Hourly spend above the account&rsquo;s normal run-rate across the event window (event duration + pre/post buffers).</p>
                                               <p className="font-mono text-[10px] text-blue-200 bg-white/10 rounded px-2 py-1.5 leading-5">
-                                                baseline = median $/hr over 14 days before event<br/>
+                                                {an.baselineIsManual
+                                                  ? <>baseline = manual override ({fmtCurrency((an.hourlyBaselineUsd ?? 0) * 24)}/day)</>
+                                                  : <>baseline = median $/hr over 14 days before event</>
+                                                }<br/>
                                                 incremental = &Sigma; max(0, hourly_cost &minus; baseline)
                                               </p>
                                             </>
@@ -870,6 +915,7 @@ export default function PlannedEventsPage() {
                                     {an && an.costSource === "ledger-measured" ? (
                                       <span className="text-[10px] text-muted-foreground block font-mono">
                                         &Sigma; max(0, hourly &minus; {fmtCurrency(an.hourlyBaselineUsd ?? 0)}/hr) over {an.windowHours}h
+                                        {an.baselineIsManual ? <span className="ml-1 text-amber-500">(manual)</span> : null}
                                       </span>
                                     ) : null}
                                   </div>
@@ -988,6 +1034,51 @@ export default function PlannedEventsPage() {
                                   >
                                     {savingBuffers === ev.id ? "Applying…" : "Apply window & re-analyze"}
                                   </Button>
+                                </div>
+
+                                {/* Manual baseline override */}
+                                <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-background px-3 py-2.5">
+                                  <Info className="h-4 w-4 text-primary" />
+                                  <span className="text-xs font-medium">Baseline cost:</span>
+                                  <span className="text-xs text-muted-foreground">$/day</span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step={1}
+                                    placeholder={an?.hourlyBaselineUsd ? `auto (${fmtCurrency(an.hourlyBaselineUsd * 24)}/day)` : "auto (14-day median)"}
+                                    value={baselineDrafts[ev.id] ?? (ev.manualBaselineDailyUsd != null ? String(ev.manualBaselineDailyUsd) : "")}
+                                    onChange={(e) => setBaselineDrafts((prev) => ({ ...prev, [ev.id]: e.target.value }))}
+                                    className="w-28 rounded bg-muted px-1.5 py-1 text-center font-mono text-xs"
+                                    aria-label="Manual baseline cost per day USD"
+                                  />
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 px-3 text-xs"
+                                    onClick={() => {
+                                      const raw = baselineDrafts[ev.id];
+                                      const val = raw === "" || raw == null ? null : Number(raw);
+                                      if (val !== null && (isNaN(val) || val < 0)) { toast.error("Enter a valid non-negative number"); return; }
+                                      applyBaseline(ev, val);
+                                    }}
+                                    disabled={savingBaseline === ev.id}
+                                  >
+                                    {savingBaseline === ev.id ? "Saving…" : "Apply & re-analyze"}
+                                  </Button>
+                                  {ev.manualBaselineDailyUsd != null && (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 px-2 text-xs text-muted-foreground"
+                                      onClick={() => { setBaselineDrafts((prev) => { const next = { ...prev }; delete next[ev.id]; return next; }); applyBaseline(ev, null); }}
+                                      disabled={savingBaseline === ev.id}
+                                    >
+                                      Use auto
+                                    </Button>
+                                  )}
+                                  {ev.manualBaselineDailyUsd != null && (
+                                    <Badge variant="secondary" className="ml-auto text-[10px]">manual override</Badge>
+                                  )}
                                 </div>
 
                                 {an?.trafficSource ? (

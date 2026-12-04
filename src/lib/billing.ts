@@ -155,6 +155,17 @@ function isActive(meta: ContractMeta, idx: number): boolean {
   return true;
 }
 
+// Invoice line-item formatting. Both exist as module-private helpers in
+// metering.ts / anomaly.ts; billing.ts referenced them without having them,
+// which threw at runtime as soon as an invoice was generated.
+function fmtM(n: number): string {
+  return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+}
+
+function slug(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "x";
+}
+
 function chNow(): string {
   return new Date().toISOString().slice(0, 19).replace("T", " ");
 }

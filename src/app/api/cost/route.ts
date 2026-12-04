@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { buildCostDashboard, type CostParams } from "@/lib/cost-engine";
 import { cachedJson } from "@/lib/http-cache";
+import { requireRole } from "@/lib/guard";
 
 export async function GET(request: NextRequest) {
+  const guard = await requireRole(request, "read.cost");
+  if (guard.denied) return guard.denied;
   try {
     const sp = request.nextUrl.searchParams;
     const dashboard = await buildCostDashboard({

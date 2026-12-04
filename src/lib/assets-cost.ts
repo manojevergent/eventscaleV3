@@ -143,9 +143,14 @@ export async function listAssetsCost(filters?: { provider?: string; service?: st
       const meta = safeJson(a.metadata);
       const key = a.account_id + "::" + a.resource_id;
       const c = agg.get(key);
-      const cost30d = c?.c30 ?? 0;
-      const cost7d = c?.c7 ?? 0;
-      const cost24h = c?.c24 ?? 0;
+      // AWS Cost Explorer only reports cost by service+region (resource_cost's
+      // resource_id is a synthetic "ce:<service>" key), so it never lines up
+      // with a real per-resource id here. Fall back to the asset's own cost
+      // estimate rather than reporting $0 for every asset.
+      const estMonthly = Number(a.est_monthly_cost) || 0;
+      const cost30d = c?.c30 ?? estMonthly;
+      const cost7d = c?.c7 ?? estMonthly * (7 / 30);
+      const cost24h = c?.c24 ?? estMonthly / 30;
       const cpu = meta.cpu_util != null ? Number(meta.cpu_util) : null;
       const utilization = cpu != null ? cpu : 0;
       return {

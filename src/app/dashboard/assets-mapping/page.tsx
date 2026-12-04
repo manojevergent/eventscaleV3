@@ -54,7 +54,7 @@ interface AssetRow {
   spend: number;
   customerId: string | null;
   customerName: string | null;
-  source: "manual" | "auto" | null;
+  source: "manual" | "auto" | "asg-inherit" | null;
   matchedOn: string | null;
   ignored: boolean;
   suggestedCustomerId: string | null;
@@ -75,7 +75,7 @@ interface AsgGroup {
   resourceIds: string[];
   customerId: string | null;
   customerName: string | null;
-  source: "manual" | "auto" | null;
+  source: "manual" | "auto" | "asg-inherit" | null;
   matchedOn: string | null;
   ignored: boolean;
   suggestedCustomerId: string | null;
@@ -96,6 +96,11 @@ export default function AssetsMappingPage() {
   const [name, setName] = useState("");
   const [aliases, setAliases] = useState("");
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQuery(query), 150);
+    return () => clearTimeout(t);
+  }, [query]);
   const [filter, setFilter] = useState<"all" | "unmapped" | "mapped" | "suggested">("unmapped");
   const [viewMode, setViewMode] = useState<"asg" | "individual">("asg");
   const [regionFilter, setRegionFilter] = useState<string>("all");
@@ -166,7 +171,7 @@ export default function AssetsMappingPage() {
     if (filter === "unmapped") list = list.filter((a) => !a.customerId && !a.ignored);
     if (filter === "mapped") list = list.filter((a) => Boolean(a.customerId));
     if (filter === "suggested") list = list.filter((a) => !a.customerId && a.suggestedCustomerId);
-    const q = query.trim().toLowerCase();
+    const q = debouncedQuery.trim().toLowerCase();
     if (q) {
       list = list.filter((a) =>
         [a.name, a.resourceId, a.resourceType, a.service, a.region, a.customerName, a.suggestedCustomerName].some((v) =>
@@ -175,7 +180,13 @@ export default function AssetsMappingPage() {
       );
     }
     return list;
-  }, [board?.assets, filter, regionFilter, customerFilter, query]);
+  }, [board?.assets, filter, regionFilter, customerFilter, debouncedQuery]);
+
+  // IDs of all currently-visible unmapped assets — used by "Link All" one-click action.
+  const linkAllUnmappedIds = useMemo(
+    () => filteredAssets.filter((a) => !a.customerId && !a.ignored).map((a) => a.id),
+    [filteredAssets]
+  );
 
   // Grouped by ASG / Asset Fleet Name
   const asgGroups = useMemo(() => {
@@ -459,6 +470,26 @@ export default function AssetsMappingPage() {
   const totals = board?.totals;
   const targetCustomerObj = board?.customers.find((c) => c.id === targetCustomer);
 
+  // Stable name lookup — only rebuilds when board data changes, not on every selection toggle.
+  const assetNameMap = useMemo(
+    () => new Map((board?.assets || []).map((a) => [a.id, a.name || a.resourceId])),
+    [board?.assets]
+  );
+
+  // Floating tray items — rebuilds only when selection or viewMode changes (not board reload).
+  const selectedTrayItems = useMemo(() => {
+    if (!selected.size) return [];
+    if (viewMode === "asg") {
+      const counts = new Map<string, number>();
+      for (const id of selected) {
+        const name = assetNameMap.get(id) || id;
+        counts.set(name, (counts.get(name) || 0) + 1);
+      }
+      return Array.from(counts.entries()).map(([name, n]) => (n > 1 ? `${name} (${n})` : name));
+    }
+    return Array.from(selected).map((id) => assetNameMap.get(id) || id);
+  }, [assetNameMap, selected, viewMode]);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -546,9 +577,13 @@ export default function AssetsMappingPage() {
                     <div className="flex items-center justify-between gap-2">
                       <button
                         type="button"
-                        onClick={() => setTargetCustomer(c.id)}
+                        onClick={() => {
+                          setTargetCustomer(c.id);
+                          setCustomerFilter("all");
+                          setFilter("unmapped");
+                        }}
                         className="cursor-pointer font-semibold text-foreground hover:text-primary text-sm text-left truncate flex-1"
-                        title={`Select ${c.name} as target for linking`}
+                        title={`Select ${c.name} as link target — shows unmapped assets`}
                       >
                         {c.name}
                       </button>
@@ -628,8 +663,8 @@ export default function AssetsMappingPage() {
         </Card>
 
         {/* Right Column: Infrastructure ASG / Asset Mapping Board */}
-        <Card className="lg:col-span-2">
-          <CardHeader className="space-y-3 pb-3">
+        <Card className="lg:col-span-2 flex flex-col overflow-hidden">
+          <CardHeader className="sticky top-0 z-10 bg-card border-b space-y-3 pb-3 shrink-0">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <CardTitle className="flex items-center gap-2">
@@ -653,6 +688,17 @@ export default function AssetsMappingPage() {
                 <Button size="sm" variant="outline" onClick={() => mutate({ op: "auto" })} disabled={busy}>
                   <Wand2 className="h-3.5 w-3.5" /> Auto-map
                 </Button>
+                {targetCustomer && linkAllUnmappedIds.length > 0 ? (
+                  <Button
+                    size="sm"
+                    onClick={() => mutate({ op: "link", assetIds: linkAllUnmappedIds, customerId: targetCustomer })}
+                    disabled={busy}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shadow-sm"
+                    title={`Link all ${linkAllUnmappedIds.length} visible unmapped assets to ${targetCustomerObj?.name}`}
+                  >
+                    <Link2 className="h-3.5 w-3.5" /> Link All {linkAllUnmappedIds.length} → {targetCustomerObj?.name}
+                  </Button>
+                ) : null}
                 <Button
                   size="sm"
                   onClick={() => mutate({ op: "link", assetIds: [...selected], customerId: targetCustomer })}
@@ -771,7 +817,7 @@ export default function AssetsMappingPage() {
             </div>
           </CardHeader>
 
-          <CardContent className="p-0">
+          <CardContent className="p-0 overflow-y-auto flex-1" style={{ maxHeight: "calc(100vh - 280px)" }}>
             {loading && !board ? (
               <LoadingChart height={220} label="Loading assets…" />
             ) : (
@@ -995,6 +1041,47 @@ export default function AssetsMappingPage() {
           ) : null}
         </DialogContent>
       </Dialog>
+
+      {/* Floating selection tray — stays visible while scrolling through hundreds of ASGs */}
+      {selected.size > 0 ? (
+        <div className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 w-full max-w-3xl px-4">
+          <div className="flex items-center gap-3 rounded-xl border bg-card shadow-2xl px-4 py-3">
+            {/* Scrollable chip list */}
+            <div className="flex flex-1 items-center gap-1.5 overflow-x-auto min-w-0 py-0.5">
+              {selectedTrayItems.slice(0, 8).map((name) => (
+                <span key={name} className="shrink-0 rounded-md bg-muted px-2 py-1 text-[11px] font-mono whitespace-nowrap">
+                  {name}
+                </span>
+              ))}
+              {selectedTrayItems.length > 8 ? (
+                <span className="shrink-0 text-xs text-muted-foreground">+{selectedTrayItems.length - 8} more</span>
+              ) : null}
+            </div>
+            {/* Actions */}
+            <div className="flex items-center gap-2 shrink-0 border-l pl-3">
+              <span className="text-sm font-semibold text-foreground whitespace-nowrap">{selected.size} selected</span>
+              <Button
+                size="sm"
+                onClick={() => mutate({ op: "link", assetIds: [...selected], customerId: targetCustomer })}
+                disabled={busy || !targetCustomer}
+                className="bg-primary text-primary-foreground font-semibold"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                {targetCustomerObj ? `Link → ${targetCustomerObj.name}` : "Set target first"}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setSelected(new Set())}
+                className="text-muted-foreground hover:text-foreground"
+                title="Clear selection"
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1153,6 +1240,11 @@ function AsgTable({
                     <Badge variant="secondary" className="font-semibold">
                       {asg.customerName}
                     </Badge>
+                    {asg.source === "asg-inherit" ? (
+                      <span className="text-[10px] rounded-full bg-violet-100 text-violet-700 px-1.5 py-0.5 font-medium" title="Automatically inherited from sibling instances in the same ASG">
+                        ASG inherited
+                      </span>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => onUnlinkAsg(asg)}

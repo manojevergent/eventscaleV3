@@ -11,6 +11,7 @@ export default function LoginPage() {
   const router = useRouter();
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [hasGoogle, setHasGoogle] = useState(false);
@@ -30,6 +31,7 @@ export default function LoginPage() {
       const res = await signIn("credentials", {
         username,
         password,
+        code,
         redirect: false,
       });
       if (res?.error) {
@@ -127,6 +129,18 @@ export default function LoginPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
+              className="h-10 text-sm"
+            />
+          </div>
+          <div className="space-y-1.5 text-left">
+            <Label htmlFor="code" className="text-xs font-medium text-slate-600 dark:text-slate-400">Authenticator code (if enabled)</Label>
+            <Input
+              id="code"
+              placeholder="123456"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              autoComplete="one-time-code"
+              inputMode="numeric"
               className="h-10 text-sm"
             />
           </div>

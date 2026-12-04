@@ -113,18 +113,19 @@ export async function capacityFleet(): Promise<CapacityFleet> {
   }
   const assetList = Array.from(uniqueAssetsMap.values());
 
-  // Per-asset event load: sum of expectedTraffic for events in the same region,
-  // boosted by how the asset's service family reacts to traffic.
+  // Per-asset event load: worst single event in the region, not cumulative sum.
+  // Events happen on different days — adding them all would overstate the peak
+  // as if every event ran simultaneously, hitting 100% even at 3% base util.
   const assetEvents = new Map<string, string[]>();
   const assetTraffic = new Map<string, number>();
   for (const ev of events) {
     for (const a of assetList) {
       if (a.region !== ev.region) continue;
       const key = a.accountId + "::" + a.resourceId;
-      const add = (ev.expectedTraffic / 1000000) * spikeWeight(a.service);
-      assetTraffic.set(key, (assetTraffic.get(key) || 0) + add);
+      const load = (ev.expectedTraffic / 1000000) * spikeWeight(a.service);
+      assetTraffic.set(key, Math.max(assetTraffic.get(key) || 0, load));
       const list = assetEvents.get(key) || [];
-      list.push(ev.summary);
+      if (!list.includes(ev.summary)) list.push(ev.summary);
       assetEvents.set(key, list);
     }
   }

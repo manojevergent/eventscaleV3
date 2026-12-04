@@ -1,11 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { queryCostExplorer } from "@/lib/cost-explorer";
+import { requireRole } from "@/lib/guard";
 
-// GET /api/events/cost/explorer?from=ISO&to=ISO
-// Returns the adaptive-bucket per-hour cost series for the window plus event
-// overlays and service/region breakdowns. The frontend uses this to power the
-// drag-to-zoom chart (zoom = a narrower from/to window).
 export async function GET(request: NextRequest) {
+  const guard = await requireRole(request, "read.cost-explorer");
+  if (guard.denied) return guard.denied;
   try {
     const sp = request.nextUrl.searchParams;
     const from = sp.get("from");

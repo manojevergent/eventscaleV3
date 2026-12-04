@@ -78,6 +78,9 @@ export default function SettingsPage() {
   const [form, setForm] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [scanningId, setScanningId] = useState<string | null>(null);
+  const [scrapeIntervalHours, setScrapeIntervalHours] = useState<number>(6);
+  const [scrapeIntervalEnvOverride, setScrapeIntervalEnvOverride] = useState(false);
+  const [savingSchedule, setSavingSchedule] = useState(false);
   const [retention, setRetention] = useState<Record<string, number>>({});
   const [retentionSaving, setRetentionSaving] = useState(false);
   const [smtp, setSmtp] = useState<Record<string, string>>({});
@@ -106,6 +109,14 @@ export default function SettingsPage() {
     } finally {
       setLoading(false);
     }
+    try {
+      const sr = await fetch("/api/scrape/schedule");
+      const sj = await sr.json();
+      if (sj.ok) {
+        setScrapeIntervalHours(sj.intervalHours ?? 6);
+        setScrapeIntervalEnvOverride(!!sj.envOverride);
+      }
+    } catch {}
   }, []);
 
   const loadUsers = useCallback(async () => {
@@ -310,7 +321,12 @@ export default function SettingsPage() {
       });
       const json = await res.json();
       if (!json.ok) throw new Error(json.error || "Scan failed");
-      toast.success("Scan complete", { description: `${json.summary?.assets ?? 0} assets discovered` });
+      const costErr = json.summary?.costError as string | undefined;
+      if (costErr) {
+        toast.warning("Cost sync failed", { description: costErr, duration: 10000 });
+      } else {
+        toast.success("Scan complete", { description: `${json.summary?.assets ?? 0} assets discovered` });
+      }
       load();
     } catch (e: unknown) {
       toast.error("Scan failed", { description: e instanceof Error ? e.message : "Unknown error" });
@@ -370,7 +386,9 @@ export default function SettingsPage() {
                       <td className="px-3 py-2"><Badge variant="secondary">{PROVIDER_LABEL[a.provider] || a.provider}</Badge></td>
                       <td className="px-3 py-2 text-muted-foreground">{a.config?.demo ? "Demo" : "Live"}</td>
                       <td className="px-3 py-2">
-                        <Badge variant={a.status === "error" ? "destructive" : a.status === "connected" ? "default" : "secondary"}>{a.status}</Badge>
+                        <Badge variant={["error", "cost-error", "credential-error"].includes(a.status) ? "destructive" : a.status === "connected" ? "default" : "secondary"}>
+                          {a.status === "cost-error" ? "cost sync failed" : a.status}
+                        </Badge>
                       </td>
                       <td className="px-3 py-2 text-muted-foreground">{fmtDateTime(a.lastSyncAt)}</td>
                       <td className="px-3 py-2">
@@ -396,6 +414,52 @@ export default function SettingsPage() {
                 <Plus className="h-3.5 w-3.5" /> Add {PROVIDER_LABEL[p]}
               </Button>
             ))}
+          </div>
+
+          {/* Auto-scrape schedule */}
+          <div className="border-t pt-4 mt-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <div>
+                <p className="text-sm font-medium">Auto-sync interval</p>
+                <p className="text-xs text-muted-foreground">Scrape all accounts automatically at this interval. Fetches cost + CloudWatch metrics.</p>
+              </div>
+              <div className="ml-auto flex items-center gap-2">
+                {scrapeIntervalEnvOverride && (
+                  <span className="text-[10px] text-amber-600 font-medium">Set by SCRAPE_INTERVAL_HOURS env var</span>
+                )}
+                <select
+                  className="h-8 rounded-md border border-input bg-background px-2 text-sm outline-none disabled:opacity-50"
+                  value={scrapeIntervalHours}
+                  disabled={scrapeIntervalEnvOverride || savingSchedule}
+                  onChange={async (e) => {
+                    const hours = Number(e.target.value);
+                    setScrapeIntervalHours(hours);
+                    setSavingSchedule(true);
+                    try {
+                      const res = await fetch("/api/scrape/schedule", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ intervalHours: hours }),
+                      });
+                      const json = await res.json();
+                      if (!json.ok) throw new Error(json.error);
+                    } catch {
+                      /* ignore */
+                    } finally {
+                      setSavingSchedule(false);
+                    }
+                  }}
+                >
+                  <option value={0}>Off (manual only)</option>
+                  <option value={1}>Every 1 hour</option>
+                  <option value={2}>Every 2 hours</option>
+                  <option value={4}>Every 4 hours</option>
+                  <option value={6}>Every 6 hours (default)</option>
+                  <option value={12}>Every 12 hours</option>
+                  <option value={24}>Every 24 hours</option>
+                </select>
+              </div>
+            </div>
           </div>
         </CardContent>
       </Card>

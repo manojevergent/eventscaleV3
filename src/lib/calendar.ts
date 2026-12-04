@@ -8,6 +8,9 @@ import { parseCustomerName } from "@/lib/name-parser";
 import { listCustomerRecords, matchCustomerFromText } from "@/lib/customer-assets";
 import { ensureSchema } from "@/lib/schema";
 import { invalidateEventAnalysisCache } from "@/lib/event-calendar";
+import { REGION_NAMES } from "@/lib/region-constants";
+
+const KNOWN_REGIONS = new Set(Object.keys(REGION_NAMES).map((r) => r.toLowerCase()));
 
 export interface PlannedEvent {
   id: string;
@@ -23,6 +26,8 @@ export interface PlannedEvent {
   expectedImpact: number;
   preBufferHours: number;
   postBufferHours: number;
+  /** Manual override: $/day. When set, skips the 14-day auto baseline. Null/undefined = use auto. */
+  manualBaselineDailyUsd?: number | null;
   source: "calendar" | "ics" | "manual";
   status: "upcoming" | "active" | "past";
 }
@@ -41,13 +46,17 @@ interface CalendarRow {
   expected_impact: string | number;
   pre_buffer_hours: string | number;
   post_buffer_hours: string | number;
+  manual_baseline_daily_usd?: string | number | null;
   raw_ics: string | null;
 }
 
 export function parseDescription(description: string): { region?: string; customer?: string; expectedTraffic?: number } {
   const parts = (description || "").trim().split(/\s+/);
-  const regionRe = /^[a-z]{2}(-|)[a-z0-9]+(-|)[0-9]{1,2}$|^[a-z0-9]+(-|)[0-9]+$/i;
-  const region = parts.find((p) => regionRe.test(p)) || undefined;
+  // Match against known cloud region codes rather than a loose "ends in a
+  // digit" regex — the old pattern matched things like round numbers,
+  // years, and scores in event titles ("Round11", "2026", "150") just as
+  // readily as a real region like "us-east-1".
+  const region = parts.find((p) => KNOWN_REGIONS.has(p.toLowerCase()));
   const trafficMatch = (description || "").match(/(\d+(?:\.\d+)?)\s*k/i);
   const expectedTraffic = trafficMatch ? Math.round(Number(trafficMatch[1]) * 1000) : undefined;
   const remaining = parts.filter((p) => p !== region);
@@ -96,7 +105,7 @@ export function parseIcs(raw: string): Array<Omit<PlannedEvent, "status">> {
       location: location || "",
       startsAt,
       endsAt,
-      region: parsed.region || (summary.match(/[a-z]{2}-[a-z]+-[0-9]{1}/)?.[0] as string) || "us-east-1",
+      region: parsed.region || (summary.match(/[a-z]{2}-[a-z]+-[0-9]{1}/)?.[0] as string) || "",
       customer: parsed.customer || "Unmapped",
       expectedTraffic: parsedTraffic || 0,
       expectedImpact: 0,
@@ -116,7 +125,8 @@ export async function listPlannedEvents(): Promise<PlannedEvent[]> {
       `SELECT id, calendar_id, summary, description, location, starts_at, ends_at,
               region, customer, expected_traffic, expected_impact,
               coalesce(pre_buffer_hours, 2) AS pre_buffer_hours,
-              coalesce(post_buffer_hours, 1) AS post_buffer_hours, raw_ics
+              coalesce(post_buffer_hours, 1) AS post_buffer_hours,
+              manual_baseline_daily_usd, raw_ics
        FROM eventscale.google_calendar_events FINAL
        WHERE starts_at >= now() - INTERVAL 180 DAY
        ORDER BY starts_at DESC
@@ -135,6 +145,23 @@ export async function resolveCalendarCustomer(text: string): Promise<string> {
   if (mapped) return mapped.customer.name;
   const parsed = parseDescription(text);
   return parsed.customer || "Unmapped";
+}
+
+// Free-text event descriptions rarely spell out an AWS region code (they say
+// "India Region", not "ap-south-1"), so when parseDescription finds nothing,
+// fall back to where the customer's infra actually lives instead of a
+// hardcoded region.
+async function customerHomeRegion(customerName: string): Promise<string | undefined> {
+  if (!customerName || customerName === "Unmapped") return undefined;
+  const rows = await chSelect<{ region: string }>(
+    `SELECT a.region AS region
+     FROM eventscale.customers c FINAL
+     JOIN eventscale.customer_asset_links l FINAL ON c.id = l.customer_id AND l.unlinked = 0
+     JOIN eventscale.infra_assets a FINAL ON l.asset_id = a.id
+     WHERE lower(c.name) = '${esc(customerName.toLowerCase())}' AND a.region != ''
+     GROUP BY a.region ORDER BY count() DESC LIMIT 1`
+  );
+  return rows[0]?.region;
 }
 
 function toChDt(iso: string): string {
@@ -185,10 +212,11 @@ export async function importIcs(raw: string): Promise<number> {
   const parsed = parseIcs(raw);
   if (parsed.length === 0) return 0;
   const mapped = await Promise.all(
-    parsed.map(async (e) => ({
-      ...e,
-      customer: await resolveCalendarCustomer(`${e.summary} ${e.description} ${e.location}`),
-    }))
+    parsed.map(async (e) => {
+      const customer = await resolveCalendarCustomer(`${e.summary} ${e.description} ${e.location}`);
+      const region = e.region || (await customerHomeRegion(customer)) || "us-east-1";
+      return { ...e, customer, region };
+    })
   );
   return persistPlannedEvents(mapped);
 }
@@ -278,6 +306,7 @@ export async function persistGoogleApiEvents(
     const location = it.location || "";
     const parsed = parseDescription(`${description} ${summary} ${location}`);
     const customer = await resolveCalendarCustomer(`${summary} ${description} ${location}`);
+    const region = parsed.region || (await customerHomeRegion(customer)) || "us-east-1";
     const startsAt = new Date(start).toISOString();
     const endsAt = new Date(end || start).toISOString();
     const hours = Math.max(1, (new Date(endsAt).getTime() - new Date(startsAt).getTime()) / 3600000);
@@ -289,7 +318,7 @@ export async function persistGoogleApiEvents(
       location,
       startsAt,
       endsAt,
-      region: parsed.region || "us-east-1",
+      region,
       customer,
       expectedTraffic: parsed.expectedTraffic || 0,
       expectedImpact: Math.round(hours * 50),
@@ -320,6 +349,7 @@ function mapRow(r: CalendarRow): PlannedEvent {
     expectedImpact: Number(r.expected_impact) || 0,
     preBufferHours: Number(r.pre_buffer_hours ?? 2) || 0,
     postBufferHours: Number(r.post_buffer_hours ?? 1) || 0,
+    manualBaselineDailyUsd: r.manual_baseline_daily_usd != null ? Number(r.manual_baseline_daily_usd) : null,
     source: r.raw_ics ? "ics" : "calendar",
     status,
   };
@@ -335,6 +365,26 @@ export async function updateEventBuffers(id: string, preBufferHours: number, pos
              expected_traffic, expected_impact, {pre:Float64}, {post:Float64}, raw_ics, now()
       FROM eventscale.google_calendar_events FINAL WHERE id = {id:String}`,
     query_params: { id, pre: preBufferHours, post: postBufferHours },
+  });
+}
+
+// Set or clear the manual baseline cost for one event ($/day, or null to revert to auto).
+export async function updateEventManualBaseline(id: string, dailyUsd: number | null): Promise<void> {
+  await clickhouse.command({
+    query: dailyUsd === null
+      ? `INSERT INTO eventscale.google_calendar_events
+          (id, calendar_id, summary, description, location, starts_at, ends_at, region, customer,
+           expected_traffic, expected_impact, pre_buffer_hours, post_buffer_hours, manual_baseline_daily_usd, raw_ics, imported_at)
+          SELECT id, calendar_id, summary, description, location, starts_at, ends_at, region, customer,
+                 expected_traffic, expected_impact, pre_buffer_hours, post_buffer_hours, NULL, raw_ics, now()
+          FROM eventscale.google_calendar_events FINAL WHERE id = {id:String}`
+      : `INSERT INTO eventscale.google_calendar_events
+          (id, calendar_id, summary, description, location, starts_at, ends_at, region, customer,
+           expected_traffic, expected_impact, pre_buffer_hours, post_buffer_hours, manual_baseline_daily_usd, raw_ics, imported_at)
+          SELECT id, calendar_id, summary, description, location, starts_at, ends_at, region, customer,
+                 expected_traffic, expected_impact, pre_buffer_hours, post_buffer_hours, {daily:Float64}, raw_ics, now()
+          FROM eventscale.google_calendar_events FINAL WHERE id = {id:String}`,
+    query_params: dailyUsd === null ? { id } : { id, daily: dailyUsd },
   });
 }
 

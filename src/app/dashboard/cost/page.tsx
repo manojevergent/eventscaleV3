@@ -17,13 +17,14 @@ import { RegionCustomerDrilldown } from "@/components/region-customer-drilldown"
 import { cn } from "@/lib/utils";
 
 interface CostData {
+  meta?: { dataAsOf?: string | null };
   total: number;
   previousTotal: number;
-  changePct: number;
+  changePct: number | null;
   dailyAverage: number;
   forecastNext30: number;
-  series: Array<{ time: string; total: number; previous: number; change: number; forecast?: number }>;
-  groups: Array<{ key: string; total: number; changePct: number; share: number; spark: number[] }>;
+  series: Array<{ time: string; total: number; previous: number; change: number | null; forecast?: number }>;
+  groups: Array<{ key: string; total: number; changePct: number | null; share: number; spark: number[] }>;
   anomalies: Array<{ date: string; key: string; deviation: number; severity: string }>;
   accounts?: Array<{ id: string; name: string; provider: string; total: number; monthlyRunRate: number }>;
 }
@@ -134,6 +135,12 @@ export default function CostPage() {
       </div>
 
       {error ? <p className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
+      {!error && data?.meta?.dataAsOf ? (
+        <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          Showing data as of <strong>{data.meta.dataAsOf}</strong> — AWS Cost Explorer sync failed (session token may be expired). Update credentials in{" "}
+          <a href="/dashboard/integrations" className="underline">Integrations</a>.
+        </p>
+      ) : null}
 
       {!loading && data && data.total === 0 && (data.series || []).length === 0 ? (
         <div className="flex flex-col items-start gap-4 rounded-lg border border-dashed p-6 sm:flex-row sm:items-center">
@@ -157,10 +164,10 @@ export default function CostPage() {
       ) : null}
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <MetricCard title="Total spend" value={fmtCurrencyCompact(data?.total || 0)} delta={data ? Math.abs(data.changePct) : null} sub={`last ${days} days`} icon={DollarSign} spark={data?.series.filter((p) => p.forecast == null).map((p) => p.total)} />
+        <MetricCard title="Total spend" value={fmtCurrencyCompact(data?.total || 0)} delta={data?.changePct != null ? Math.abs(data.changePct) : null} sub={`last ${days} days`} icon={DollarSign} spark={data?.series.filter((p) => p.forecast == null).map((p) => p.total)} />
         <MetricCard title="Daily average" value={fmtCurrencyCompact(data?.dailyAverage || 0)} delta={null} sub="amortized, per day" icon={CalendarDays} iconClass="bg-cyan-500/10 text-cyan-600" />
         <MetricCard title="Forecast next 30d" value={fmtCurrencyCompact(data?.forecastNext30 || 0)} delta={data ? Math.round(((data.forecastNext30 - data.total) / (data.total || 1)) * 100) : null} sub="projected run" icon={TrendingUp} iconClass="bg-violet-500/10 text-violet-600" />
-        <MetricCard title="Top service" value={data?.groups?.[0]?.key || "—"} delta={data?.groups?.[0] ? Math.abs(data.groups[0].changePct) : null} sub={data?.groups?.[0] ? fmtCurrency(data.groups[0].total) + " total" : "no data"} icon={Sparkles} iconClass="bg-amber-500/10 text-amber-600" />
+        <MetricCard title="Top service" value={data?.groups?.[0]?.key || "—"} delta={data?.groups?.[0]?.changePct != null ? Math.abs(data.groups[0].changePct) : null} sub={data?.groups?.[0] ? fmtCurrency(data.groups[0].total) + " total" : "no data"} icon={Sparkles} iconClass="bg-amber-500/10 text-amber-600" />
       </div>
 
       <Card>
@@ -230,9 +237,14 @@ export default function CostPage() {
                         <td className="px-4 py-2 text-right font-mono font-bold text-foreground">
                           {fmtCurrency(g.total)}
                         </td>
-                        <td className={cn("px-4 py-2 text-right font-mono font-semibold", g.changePct > 0 ? "text-red-600" : g.changePct < 0 ? "text-emerald-600" : "text-muted-foreground")}>
-                          {g.changePct > 0 ? "+" : ""}
-                          {fmtPct(g.changePct)}
+                        <td
+                          className={cn(
+                            "px-4 py-2 text-right font-mono font-semibold",
+                            g.changePct == null ? "text-muted-foreground" : g.changePct > 0 ? "text-red-600" : g.changePct < 0 ? "text-emerald-600" : "text-muted-foreground"
+                          )}
+                          title={g.changePct == null ? "Previous-period cost too small to compute a meaningful % change" : undefined}
+                        >
+                          {g.changePct == null ? "—" : (g.changePct > 0 ? "+" : "") + fmtPct(g.changePct)}
                         </td>
                         <td className="px-4 py-2 text-right font-mono text-muted-foreground">
                           {fmtPct(g.share)}
@@ -248,9 +260,8 @@ export default function CostPage() {
                       <td className="px-4 py-2" />
                       <td className="px-4 py-2 text-xs uppercase tracking-wide text-muted-foreground">Total</td>
                       <td className="px-4 py-2 text-right font-mono font-bold text-foreground">{fmtCurrency(data?.total || 0)}</td>
-                      <td className={cn("px-4 py-2 text-right font-mono", (data?.changePct || 0) > 0 ? "text-red-600" : (data?.changePct || 0) < 0 ? "text-emerald-600" : "text-muted-foreground")}>
-                        {(data?.changePct || 0) > 0 ? "+" : ""}
-                        {fmtPct(data?.changePct || 0)}
+                      <td className={cn("px-4 py-2 text-right font-mono", (data?.changePct ?? 0) > 0 ? "text-red-600" : (data?.changePct ?? 0) < 0 ? "text-emerald-600" : "text-muted-foreground")}>
+                        {data?.changePct == null ? "—" : (data.changePct > 0 ? "+" : "") + fmtPct(data.changePct)}
                       </td>
                       <td className="px-4 py-2 text-right font-mono text-muted-foreground">100%</td>
                       <td className="px-4 py-2 text-right font-mono text-muted-foreground">{fmtCurrency(data?.dailyAverage || 0)}</td>

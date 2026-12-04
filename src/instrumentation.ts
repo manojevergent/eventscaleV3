@@ -7,5 +7,7 @@ export async function register() {
     await import("./instrumentation.node");
     const { ensureSchema } = await import("./lib/schema");
     await ensureSchema();
+    const { startScrapeScheduler } = await import("./lib/scrape-scheduler");
+    await startScrapeScheduler();
   }
 }

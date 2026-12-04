@@ -31,6 +31,7 @@ interface CostInsightsData {
     idleWasted: number;
     totalWasted: number;
     avgUtilization: number;
+    utilizationAvailable: boolean;
   };
   waterfall: Array<{ label: string; value: number; kind: "start" | "delta" | "end"; deltaSign: "up" | "down" }>;
   waterfallDelta: number;
@@ -136,7 +137,14 @@ export default function CostInsightsPage() {
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <MetricCard title="Total spend" value={fmtCurrencyCompact(data?.heatTotal || 0)} delta={null} sub={days + " day window"} icon={CalendarRange} spark={data?.series?.map((s) => s.total)} />
             <MetricCard title="Peak hour" value={data?.peakHour || "—"} delta={null} sub={"on " + (data?.peakDow || "—")} icon={Flame} iconClass="bg-amber-500/10 text-amber-600" />
-            <MetricCard title="Idle waste (30d)" value={fmtCurrencyCompact(data?.waste?.idleWasted || 0)} delta={null} sub={data?.waste?.idleCount + " idle assets · " + fmtPct(100 - (data?.waste?.avgUtilization || 0))} icon={Gauge} iconClass="bg-red-500/10 text-red-600" />
+            <MetricCard
+              title="Idle waste (30d)"
+              value={data?.waste?.utilizationAvailable ? fmtCurrencyCompact(data.waste.idleWasted) : "—"}
+              delta={null}
+              sub={data?.waste?.utilizationAvailable ? data.waste.idleCount + " idle assets · " + fmtPct(100 - data.waste.avgUtilization) : "utilization data not available"}
+              icon={Gauge}
+              iconClass="bg-red-500/10 text-red-600"
+            />
             <MetricCard title="Budgets at risk" value={String(data?.burndownAtRisk || 0)} delta={data?.burndownOver ? Math.abs(data.burndownOver) : null} sub={data?.burndownOver + " already over" + (data?.burndownAtRisk ? "" : " budget")} icon={Hourglass} iconClass="bg-violet-500/10 text-violet-600" />
           </div>
 
@@ -163,7 +171,9 @@ export default function CostInsightsPage() {
                   <Gauge className="h-4 w-4 text-red-500" /> Cost vs utilization — waste quadrant
                 </CardTitle>
                 <CardDescription>
-                  Top idle/waste assets · bubble size = 30d cost · red = &lt;20% util, amber = &lt;45%
+                  {data?.waste?.utilizationAvailable
+                    ? "Top idle/waste assets · bubble size = 30d cost · red = <20% util, amber = <45%"
+                    : "Bubble size = 30d cost · utilization data not available yet, so idle/waste coloring is disabled"}
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -174,6 +184,7 @@ export default function CostInsightsPage() {
                     data={data?.waste?.all || []}
                     height={300}
                     format={fmtCurrencyCompact}
+                    showBands={data?.waste?.utilizationAvailable ?? false}
                   />
                 )}
               </CardContent>
@@ -189,6 +200,8 @@ export default function CostInsightsPage() {
               <CardContent className="space-y-3">
                 {loading ? (
                   <LoadingChart height={180} />
+                ) : !data?.waste?.utilizationAvailable ? (
+                  <EmptyChart height={180} label="Utilization data not available" description="No CPU/utilization telemetry has been ingested yet, so idle assets can't be identified." />
                 ) : (data?.waste?.idle || []).length === 0 ? (
                   <EmptyChart height={180} label="No idle assets" description="Nothing under 20% utilization in this window." />
                 ) : (

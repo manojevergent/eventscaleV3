@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import { chInsertRows, chSelect } from "@/lib/clickhouse";
 import { ensureSchema } from "@/lib/schema";
 import { listAssets, type InfraAsset } from "@/lib/accounts";
+import { asgCustomersFor, ASG_CUSTOMER_MAP } from "@/lib/asg-customer-map";
 
 export interface CustomerRecord {
   id: string;
@@ -21,9 +22,10 @@ export interface MappedAsset {
   spend: number;
   customerId: string | null;
   customerName: string | null;
-  source: "manual" | "auto" | null;
+  source: "manual" | "auto" | "asg-inherit" | null;
   matchedOn: string | null;
   ignored: boolean;
+  customers: Array<{ id: string; name: string; share: number; spend: number }>;
   suggestedCustomerId: string | null;
   suggestedCustomerName: string | null;
   suggestedReason: string | null;
@@ -196,117 +198,294 @@ export async function unlinkCustomerAssets(customerId: string): Promise<number> 
 
 async function listLinks() {
   try {
-    return await chSelect<{ asset_id: string; customer_id: string; source: string; matched_on: string; unlinked: number }>(
-      `SELECT asset_id, customer_id, source, matched_on, unlinked FROM eventscale.customer_asset_links FINAL`
+    return await chSelect<{ asset_id: string; customer_id: string; source: string; matched_on: string; share: number; unlinked: number }>(
+      `SELECT asset_id, customer_id, source, matched_on, share, unlinked FROM eventscale.customer_asset_links FINAL`
     );
   } catch {
     return [];
   }
 }
 
-async function writeLink(row: { asset_id: string; customer_id: string; source: string; matched_on: string; unlinked: number }) {
-  await chInsertRows("eventscale.customer_asset_links", [{ ...row, updated_at: nowSql() }]);
+// An asset can now be linked to several customers (shared ASGs), so index the
+// link rows by asset instead of assuming one row each.
+function groupLinksByAsset<T extends { asset_id: string }>(links: T[]): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const l of links) {
+    const bucket = out.get(l.asset_id);
+    if (bucket) bucket.push(l);
+    else out.set(l.asset_id, [l]);
+  }
+  return out;
 }
 
-export async function linkAssets(input: { assetIds: string[]; customerId: string; source?: "manual" | "auto"; matchedOn?: string }) {
+async function writeLinks(rows: Array<{ asset_id: string; customer_id: string; source: string; matched_on: string; share: number; unlinked: number }>) {
+  if (!rows.length) return;
+  const now = nowSql();
+  const chunk = 5000;
+  const stamped = rows.map((r) => ({ ...r, updated_at: now }));
+  for (let i = 0; i < stamped.length; i += chunk) {
+    await chInsertRows("eventscale.customer_asset_links", stamped.slice(i, i + chunk));
+  }
+}
+
+export async function linkAssets(input: { assetIds: string[]; customerId: string; source?: "manual" | "auto"; matchedOn?: string; share?: number }) {
   if (!input.assetIds.length) return 0;
   const customers = await listCustomerRecords();
   const customer = customers.find((c) => c.id === input.customerId);
   if (!customer) throw new Error("Customer not found");
 
-  const now = nowSql();
-  const rows = input.assetIds.map((assetId) => ({
-    asset_id: assetId,
-    customer_id: input.customerId,
-    source: input.source || "manual",
-    matched_on: input.matchedOn || "manual",
-    unlinked: 0,
-    updated_at: now,
-  }));
-  // Single batched insert instead of one INSERT per asset.
-  const chunk = 5000;
-  for (let i = 0; i < rows.length; i += chunk) {
-    await chInsertRows("eventscale.customer_asset_links", rows.slice(i, i + chunk));
-  }
+  await writeLinks(
+    input.assetIds.map((assetId) => ({
+      asset_id: assetId,
+      customer_id: input.customerId,
+      source: input.source || "manual",
+      matched_on: input.matchedOn || "manual",
+      share: input.share ?? 1,
+      unlinked: 0,
+    }))
+  );
   return input.assetIds.length;
 }
 
 export async function unlinkAssets(assetIds: string[]) {
   if (!assetIds.length) return 0;
-  const links = await listLinks();
-  const byId = new Map(links.map((l) => [l.asset_id, l]));
-  const now = nowSql();
-  const rows = assetIds.map((id) => {
-    const prev = byId.get(id);
-    return {
+  const byId = groupLinksByAsset(await listLinks());
+  // Unlinking an asset detaches every customer it was shared with.
+  const rows = assetIds.flatMap((id) => {
+    const prev = byId.get(id) || [];
+    if (!prev.length) return [{ asset_id: id, customer_id: "", source: "manual", matched_on: "", share: 1, unlinked: 1 }];
+    return prev.map((l) => ({
       asset_id: id,
-      customer_id: prev?.customer_id || "",
-      source: prev?.source || "manual",
-      matched_on: prev?.matched_on || "",
+      customer_id: l.customer_id,
+      source: l.source || "manual",
+      matched_on: l.matched_on || "",
+      share: Number(l.share) || 1,
       unlinked: 1,
-      updated_at: now,
-    };
+    }));
   });
-  // Single batched insert instead of one INSERT per asset.
-  const chunk = 5000;
-  for (let i = 0; i < rows.length; i += chunk) {
-    await chInsertRows("eventscale.customer_asset_links", rows.slice(i, i + chunk));
-  }
+  await writeLinks(rows);
   return assetIds.length;
 }
 
-export async function applyAutoLinks(): Promise<{ linked: number; skipped: number; ambiguous: number }> {
-  await ensureSchema();
-  const [customers, assets, links] = await Promise.all([listCustomerRecords(), listAssets(), listLinks()]);
-  const byAsset = new Map(links.map((l) => [l.asset_id, l]));
-  let linked = 0;
-  let skipped = 0;
-  let ambiguous = 0;
+// Display name for a customer key from the ASG sheet: ASTRO_CA -> "Astro Ca",
+// TV_ASAHI -> "TV Asahi". Only used when the customer does not exist yet.
+function asgCustomerDisplayName(key: string): string {
+  return key
+    .split("_")
+    .map((w) => (w.length <= 3 ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()))
+    .join(" ");
+}
+
+// Resolve every customer named in the ASG sheet to a roster record, creating
+// the ones that do not exist yet. Matching is case-insensitive on name and
+// alias, so SONY reuses "Sony" rather than creating a duplicate.
+async function resolveAsgCustomers(customers: CustomerRecord[]): Promise<Map<string, CustomerRecord>> {
+  const byKey = new Map<string, CustomerRecord>();
+  const index = new Map<string, CustomerRecord>();
+  for (const c of customers) {
+    index.set(slugToken(c.name).replace(/\s+/g, ""), c);
+    for (const a of c.aliases) index.set(slugToken(a).replace(/\s+/g, ""), c);
+  }
+  const wanted = new Set(Object.values(ASG_CUSTOMER_MAP).flat());
+  for (const key of wanted) {
+    const norm = slugToken(key).replace(/\s+/g, "");
+    const hit = index.get(norm);
+    if (hit) {
+      byKey.set(key, hit);
+      continue;
+    }
+    const created = await upsertCustomer({ name: asgCustomerDisplayName(key), aliases: [key.toLowerCase(), norm] });
+    index.set(norm, created);
+    byKey.set(key, created);
+  }
+  return byKey;
+}
+
+/**
+ * When ASG instances are recycled (terminated + replaced), the new instance IDs
+ * are brand new assets with no customer_asset_links entry. This function
+ * propagates existing links to those new members automatically.
+ *
+ * Group key = region::service::name — EC2 instances in the same ASG share the
+ * same Name tag, so all members of the fleet have an identical key.
+ *
+ * Rules:
+ *   - Deliberate unlinks (unlinked=1) are never overwritten.
+ *   - manual/auto links always win — only unlinked assets are targeted.
+ *   - Inherited links use source="asg-inherit" so they're visually distinct
+ *     and can be unlinked individually without affecting siblings.
+ */
+export async function applyAsgInheritance(
+  preloaded?: { assets: Awaited<ReturnType<typeof listAssets>>; links: Awaited<ReturnType<typeof listLinks>> }
+): Promise<{ inherited: number }> {
+  if (!preloaded) await ensureSchema();
+  const assets = preloaded?.assets ?? await listAssets();
+  const links = preloaded?.links ?? await listLinks();
+  const byAsset = groupLinksByAsset(links);
+
+  type Tpl = { customer_id: string; share: number };
+
+  // Build group → consensus customers from already-linked members.
+  const groupTemplates = new Map<string, Tpl[]>();
   for (const asset of assets) {
     const id = asset.id || "";
     if (!id) continue;
-    const existing = byAsset.get(id);
-    if (existing && Number(existing.unlinked) === 1) {
+    const active = (byAsset.get(id) || []).filter((l) => Number(l.unlinked) !== 1 && l.customer_id);
+    if (!active.length) continue;
+    const key = `${asset.region}::${asset.service}::${asset.name || asset.resource_id}`;
+    if (!groupTemplates.has(key)) {
+      groupTemplates.set(key, active.map((l) => ({ customer_id: l.customer_id, share: Number(l.share) || 1 })));
+    } else {
+      const tpl = groupTemplates.get(key)!;
+      for (const l of active) {
+        if (!tpl.some((t) => t.customer_id === l.customer_id)) {
+          tpl.push({ customer_id: l.customer_id, share: Number(l.share) || 1 });
+        }
+      }
+    }
+  }
+
+  const pending: Array<{ asset_id: string; customer_id: string; source: string; matched_on: string; share: number; unlinked: number }> = [];
+  let inherited = 0;
+
+  for (const asset of assets) {
+    const id = asset.id || "";
+    if (!id) continue;
+    const existing = byAsset.get(id) || [];
+    // Respect deliberate unlinks.
+    if (existing.some((l) => Number(l.unlinked) === 1)) continue;
+    // Don't overwrite manual or static-map auto links.
+    if (existing.some((l) => (l.source === "manual" || l.source === "auto") && l.customer_id && Number(l.unlinked) !== 1)) continue;
+
+    const key = `${asset.region}::${asset.service}::${asset.name || asset.resource_id}`;
+    const tpl = groupTemplates.get(key);
+    if (!tpl) continue;
+
+    // Skip if already has exactly these links via asg-inherit.
+    const currentInherited = existing.filter((l) => l.source === "asg-inherit" && Number(l.unlinked) !== 1 && l.customer_id);
+    if (currentInherited.length === tpl.length && tpl.every((t) => currentInherited.some((c) => c.customer_id === t.customer_id))) continue;
+
+    for (const t of tpl) {
+      pending.push({ asset_id: id, customer_id: t.customer_id, source: "asg-inherit", matched_on: key, share: t.share, unlinked: 0 });
+    }
+    // Tombstone old asg-inherit links that are no longer in the template
+    // (e.g. a customer was removed from the ASG mapping). Without this, the
+    // old link persists and double-counts the asset's cost for that customer.
+    for (const old of existing) {
+      if (old.source !== "asg-inherit" || Number(old.unlinked) === 1) continue;
+      if (!tpl.some((t) => t.customer_id === old.customer_id)) {
+        pending.push({ asset_id: id, customer_id: old.customer_id, source: "asg-inherit", matched_on: key, share: 0, unlinked: 1 });
+      }
+    }
+    inherited++;
+  }
+
+  if (pending.length) await writeLinks(pending);
+  return { inherited };
+}
+
+export async function applyAutoLinks(): Promise<{ linked: number; skipped: number; ambiguous: number; asgMapped: number; customersCreated: number; asgInherited: number }> {
+  await ensureSchema();
+  const [customers, assets, links] = await Promise.all([listCustomerRecords(), listAssets(), listLinks()]);
+  const byAsset = groupLinksByAsset(links);
+  const asgCustomers = await resolveAsgCustomers(customers);
+  const customersCreated = asgCustomers.size - new Set([...asgCustomers.values()].filter((c) => customers.some((o) => o.id === c.id))).size;
+
+  const pending: Array<{ asset_id: string; customer_id: string; source: string; matched_on: string; share: number; unlinked: number }> = [];
+  let linked = 0;
+  let skipped = 0;
+  let ambiguous = 0;
+  let asgMapped = 0;
+
+  for (const asset of assets) {
+    const id = asset.id || "";
+    if (!id) continue;
+    const existing = byAsset.get(id) || [];
+    // A deliberate unlink or a hand-made mapping always wins over automation.
+    if (existing.some((l) => Number(l.unlinked) === 1)) {
       skipped++;
       continue;
     }
-    if (existing && existing.source === "manual" && existing.customer_id && Number(existing.unlinked) !== 1) {
+    if (existing.some((l) => l.source === "manual" && l.customer_id)) {
       skipped++;
       continue;
     }
-    const suggestion = suggestCustomer(asset, customers);
-    if (!suggestion) {
-      if (existing?.source === "auto") continue;
+
+    // The FinOps ASG sheet is authoritative; fall back to token matching.
+    const asg = asgCustomersFor(asset.name || "", asset.resource_id || "");
+    const targets = asg
+      ? asg.customers.map((key) => asgCustomers.get(key)).filter((c): c is CustomerRecord => Boolean(c))
+      : (() => {
+          const s = suggestCustomer(asset, customers);
+          return s ? [s.customer] : [];
+        })();
+
+    if (!targets.length) {
+      if (existing.length && existing[0].source === "auto") continue;
       ambiguous++;
       continue;
     }
-    if (existing && existing.customer_id === suggestion.customer.id && Number(existing.unlinked) !== 1) {
+
+    // Shared ASGs split their cost evenly so per-customer spend still sums to
+    // the real bill instead of counting the group once per customer.
+    const share = Math.round((1 / targets.length) * 1e6) / 1e6;
+    const matchedOn = asg ? asg.key : suggestCustomer(asset, customers)?.alias || "auto";
+    const currentIds = new Set(existing.filter((l) => Number(l.unlinked) !== 1).map((l) => l.customer_id));
+    const sameShare = existing.every((l) => Math.abs((Number(l.share) || 1) - share) < 1e-6);
+    if (sameShare && currentIds.size === targets.length && targets.every((t) => currentIds.has(t.id))) {
       skipped++;
       continue;
     }
-    await writeLink({
-      asset_id: id,
-      customer_id: suggestion.customer.id,
-      source: "auto",
-      matched_on: suggestion.alias,
-      unlinked: 0,
-    });
+
+    for (const target of targets) {
+      pending.push({ asset_id: id, customer_id: target.id, source: "auto", matched_on: matchedOn, share, unlinked: 0 });
+    }
+    // Drop customers this asset used to be linked to but no longer maps to.
+    for (const stale of existing) {
+      if (Number(stale.unlinked) === 1) continue;
+      if (!targets.some((t) => t.id === stale.customer_id)) {
+        pending.push({ asset_id: id, customer_id: stale.customer_id, source: "auto", matched_on: matchedOn, share: 0, unlinked: 1 });
+      }
+    }
     linked++;
+    if (asg) asgMapped++;
   }
-  return { linked, skipped, ambiguous };
+
+  await writeLinks(pending);
+  // Re-read links after the write so applyAsgInheritance sees the updated state,
+  // but reuse the already-loaded assets to avoid a second round-trip.
+  const freshLinks = await listLinks();
+  const { inherited: asgInherited } = await applyAsgInheritance({ assets, links: freshLinks });
+  return { linked, skipped, ambiguous, asgMapped, customersCreated, asgInherited };
+}
+
+let boardCache: { ts: number; data: Awaited<ReturnType<typeof mappingBoardInner>> } | null = null;
+const BOARD_CACHE_TTL_MS = 60_000;
+
+export function invalidateMappingBoard(): void {
+  boardCache = null;
 }
 
 export async function mappingBoard() {
+  if (boardCache && Date.now() - boardCache.ts < BOARD_CACHE_TTL_MS) return boardCache.data;
+  const data = await mappingBoardInner();
+  boardCache = { ts: Date.now(), data };
+  return data;
+}
+
+async function mappingBoardInner() {
   await ensureSchema();
   const [customers, assets, links] = await Promise.all([listCustomerRecords(), listAssets(), listLinks()]);
-  const byAsset = new Map(links.map((l) => [l.asset_id, l]));
+  const byAsset = groupLinksByAsset(links);
   const customerById = new Map(customers.map((c) => [c.id, c]));
   const mapped: MappedAsset[] = assets.map((a) => {
     const id = a.id || "";
-    const link = byAsset.get(id);
-    const ignored = Number(link?.unlinked) === 1;
-    const active = link && !ignored && link.customer_id;
+    const all = byAsset.get(id) || [];
+    const ignored = all.some((l) => Number(l.unlinked) === 1);
+    const active = ignored ? [] : all.filter((l) => l.customer_id);
+    const primary = active[0];
     const suggestion = suggestCustomer(a, customers);
+    const asg = asgCustomersFor(a.name || "", a.resource_id || "");
     return {
       id,
       name: a.name,
@@ -316,22 +495,33 @@ export async function mappingBoard() {
       region: a.region,
       provider: a.provider,
       spend: Number(a.est_monthly_cost || 0),
-      customerId: active ? link.customer_id : null,
-      customerName: active ? customerById.get(link.customer_id)?.name || null : null,
-      source: active ? (link.source as "manual" | "auto") : null,
-      matchedOn: active ? link.matched_on : null,
+      customerId: primary ? primary.customer_id : null,
+      customerName: primary ? customerById.get(primary.customer_id)?.name || null : null,
+      // Shared ASGs are linked to several customers at once.
+      customers: active.map((l) => ({
+        id: l.customer_id,
+        name: customerById.get(l.customer_id)?.name || l.customer_id,
+        share: Number(l.share) || 1,
+        spend: Math.round(Number(a.est_monthly_cost || 0) * (Number(l.share) || 1) * 100) / 100,
+      })),
+      source: primary ? (primary.source as "manual" | "auto") : null,
+      matchedOn: primary ? primary.matched_on : null,
       ignored,
       suggestedCustomerId: suggestion?.customer.id || null,
-      suggestedCustomerName: suggestion?.customer.name || null,
-      suggestedReason: suggestion ? `Name token “${suggestion.alias}”` : null,
+      suggestedCustomerName: asg ? asg.customers.join(", ") : suggestion?.customer.name || null,
+      suggestedReason: asg
+        ? `ASG sheet “${asg.key}”${asg.customers.length > 1 ? ` (split ${asg.customers.length} ways)` : ""}`
+        : suggestion
+          ? `Name token “${suggestion.alias}”`
+          : null,
     };
   });
   const byCustomer = customers.map((c) => {
-    const rows = mapped.filter((m) => m.customerId === c.id);
+    const rows = mapped.flatMap((m) => m.customers.filter((x) => x.id === c.id));
     return {
       ...c,
       assetCount: rows.length,
-      spend: rows.reduce((sum, r) => sum + r.spend, 0),
+      spend: Math.round(rows.reduce((sum, r) => sum + r.spend, 0) * 100) / 100,
     };
   });
   const linked = mapped.filter((m) => m.customerId).length;
@@ -344,7 +534,8 @@ export async function mappingBoard() {
       unmapped: mapped.filter((m) => !m.customerId && !m.ignored).length,
       ignored: mapped.filter((m) => m.ignored).length,
       coveragePct: mapped.length ? Math.round((linked / mapped.length) * 1000) / 10 : 0,
-      spend: mapped.reduce((sum, r) => sum + r.spend, 0),
+      // Each asset counted once; the per-customer split lives in m.customers.
+      spend: Math.round(mapped.reduce((sum, r) => sum + r.spend, 0) * 100) / 100,
     },
   };
 }
