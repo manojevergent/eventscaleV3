@@ -158,12 +158,14 @@ export default function PlannedEventsPage() {
   const [nrSyncing, setNrSyncing] = useState(false);
   const [nrSyncState, setNrSyncState] = useState<{ rows: number; customers: number; newest: string | null } | null>(null);
   const [exporting, setExporting] = useState<"csv" | "pdf" | null>(null);
+  const [exportCustomer, setExportCustomer] = useState("all");
 
   async function exportPlannedEvents(format: "csv" | "pdf") {
     setExporting(format);
     try {
       const q = new URLSearchParams({ format });
-      if (selectedCustomer !== "all") q.set("customer", selectedCustomer);
+      // Use the export-specific customer filter, not the page's global filter
+      if (exportCustomer !== "all") q.set("customer", exportCustomer);
       if (tab) q.set("status", tab);
       const res = await fetch("/api/calendar/export?" + q.toString());
       if (!res.ok) {
@@ -601,6 +603,26 @@ export default function PlannedEventsPage() {
           <Button variant="outline" size="sm" onClick={() => setNrDialogOpen(true)} className="gap-2">
             <Zap className="h-4 w-4 text-violet-600" /> New Relic queries
           </Button>
+          <select
+            value={exportCustomer}
+            onChange={(e) => setExportCustomer(e.target.value)}
+            disabled={exporting !== null}
+            className="h-9 rounded border border-input bg-background px-2 text-sm"
+          >
+            <option value="all">All customers</option>
+            {events.length > 0 && (
+              <>
+                <option disabled>─────────────────</option>
+                {Array.from(new Set(events.map((e) => e.customer)))
+                  .sort()
+                  .map((cust) => (
+                    <option key={cust} value={cust}>
+                      {cust}
+                    </option>
+                  ))}
+              </>
+            )}
+          </select>
           <Button variant="outline" size="sm" onClick={() => exportPlannedEvents("csv")} disabled={exporting !== null || loading} className="gap-2">
             <FileDown className="h-4 w-4 text-emerald-600" /> {exporting === "csv" ? "Exporting…" : "CSV"}
           </Button>

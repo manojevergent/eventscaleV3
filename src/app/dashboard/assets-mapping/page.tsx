@@ -101,6 +101,14 @@ export default function AssetsMappingPage() {
     const t = setTimeout(() => setDebouncedQuery(query), 150);
     return () => clearTimeout(t);
   }, [query]);
+
+  const [customerQuery, setCustomerQuery] = useState("");
+  const [debouncedCustomerQuery, setDebouncedCustomerQuery] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedCustomerQuery(customerQuery), 150);
+    return () => clearTimeout(t);
+  }, [customerQuery]);
+
   const [filter, setFilter] = useState<"all" | "unmapped" | "mapped" | "suggested">("unmapped");
   const [viewMode, setViewMode] = useState<"asg" | "individual">("asg");
   const [regionFilter, setRegionFilter] = useState<string>("all");
@@ -545,20 +553,48 @@ export default function AssetsMappingPage() {
             </div>
 
             <div className="max-h-[420px] space-y-1.5 overflow-y-auto pt-2 border-t">
+              <div className="mb-2 pb-2 border-b border-border/40">
+                <Input
+                  placeholder="Search customers…"
+                  value={customerQuery}
+                  onChange={(e) => setCustomerQuery(e.target.value)}
+                  className="h-7 text-xs"
+                />
+              </div>
+
               <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1">
-                <span>Customers ({board?.customers.length || 0})</span>
-                {customerFilter !== "all" ? (
+                <span>
+                  Customers (
+                  {(board?.customers || []).filter((c) =>
+                    debouncedCustomerQuery === ""
+                      ? true
+                      : c.name.toLowerCase().includes(debouncedCustomerQuery.toLowerCase()) ||
+                        c.aliases.some((a) => a.toLowerCase().includes(debouncedCustomerQuery.toLowerCase()))
+                  ).length}
+                  )
+                </span>
+                {customerFilter !== "all" || debouncedCustomerQuery !== "" ? (
                   <button
                     type="button"
-                    onClick={() => setCustomerFilter("all")}
+                    onClick={() => {
+                      setCustomerFilter("all");
+                      setCustomerQuery("");
+                    }}
                     className="text-primary hover:underline font-normal text-[10px]"
                   >
-                    Clear Filter
+                    Clear
                   </button>
                 ) : null}
               </div>
 
-              {(board?.customers || []).map((c) => {
+              {(board?.customers || [])
+                .filter((c) =>
+                  debouncedCustomerQuery === ""
+                    ? true
+                    : c.name.toLowerCase().includes(debouncedCustomerQuery.toLowerCase()) ||
+                      c.aliases.some((a) => a.toLowerCase().includes(debouncedCustomerQuery.toLowerCase()))
+                )
+                .map((c) => {
                 const isTarget = targetCustomer === c.id;
                 const isFiltered = customerFilter === c.id;
 
