@@ -153,7 +153,10 @@ maxmemory 256mb
 maxmemory-policy allkeys-lru
 EOF
 
-# Restart Redis to load the new config
+# Force-kill any stuck Redis before restarting
+pkill -9 redis-server 2>/dev/null || true
+systemctl reset-failed redis-server 2>/dev/null || true
+sleep 1
 systemctl restart redis-server
 sleep 2  # Wait for Redis to fully start with new config
 
