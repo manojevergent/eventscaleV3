@@ -33,15 +33,10 @@ export async function GET(request: NextRequest) {
         format: "JSONEachRow",
       }),
       clickhouse.query({
-        query: `SELECT
-            a.id AS asset_id,
-            if(a.name != '', a.name, a.service) AS name,
-            a.region, a.service,
-            sum(rc.cost_usd) AS cost
-          FROM eventscale.resource_cost rc
-          LEFT JOIN eventscale.infra_assets a FINAL ON a.region = rc.region AND a.service = rc.service
-          WHERE toDate(rc.timestamp) = '${esc(date)}'
-          GROUP BY asset_id, name, a.region, a.service
+        query: `SELECT region, service, sum(cost_usd) AS cost
+          FROM eventscale.resource_cost
+          WHERE toDate(timestamp) = '${esc(date)}'
+          GROUP BY region, service
           ORDER BY cost DESC
           LIMIT 20`,
         format: "JSONEachRow",
@@ -60,7 +55,7 @@ export async function GET(request: NextRequest) {
 
     const hourlyRows = (await hourlyRes.json()) as Array<{ hour_ts: string; cost: string }>;
     const assetRows = (await assetRes.json()) as Array<{
-      asset_id: string; name: string; type: string; region: string; service: string; cost: string;
+      region: string; service: string; cost: string;
     }>;
     const avgRows = (await avgRes.json()) as Array<{ avg_cost: string }>;
 
@@ -79,7 +74,7 @@ export async function GET(request: NextRequest) {
         cost: round2(Number(r.cost)),
       })),
       topAssets: assetRows.map((r) => ({
-        name: r.name,
+        name: r.service,
         type: r.service,
         region: r.region,
         service: r.service,

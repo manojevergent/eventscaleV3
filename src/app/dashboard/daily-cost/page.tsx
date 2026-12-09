@@ -405,8 +405,7 @@ export default function DailyCostPage() {
         ))}
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        <Card>
+      <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium">
               Daily Cost by {dimension === "region" ? "Region" : "Customer"}
@@ -520,7 +519,71 @@ export default function DailyCostPage() {
           </CardContent>
         </Card>
 
+      {drilldown && (
         <Card>
+          <CardHeader className="pb-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 flex-wrap">
+                <CardTitle className="text-sm font-medium">Spike Detail — {drilldown.date}</CardTitle>
+                {drilldown.incremental > 0 && (
+                  <Badge variant="destructive" className="text-xs">+{fmtCurrency(drilldown.incremental)} above avg</Badge>
+                )}
+              </div>
+              <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => { setDrilldown(null); setDrilldownData(null); }}>✕</Button>
+            </div>
+          </CardHeader>
+          <CardContent>
+            {drilldownLoading ? (
+              <LoadingChart />
+            ) : drilldownData ? (
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                <div>
+                  <p className="text-xs font-medium text-muted-foreground mb-2">Hourly Cost Breakdown</p>
+                  <ResponsiveContainer width="100%" height={200}>
+                    <LineChart data={drilldownData.hourly ?? []} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                      <XAxis dataKey="hour" tick={{ fontSize: 9 }} tickLine={false} axisLine={false} />
+                      <YAxis tick={{ fontSize: 9 }} tickLine={false} axisLine={false} tickFormatter={(v) => fmtCurrencyCompact(v)} width={50} />
+                      <Tooltip formatter={(v: number) => [fmtCurrency(v), "Cost"]} />
+                      {drilldownData.avgBaseline > 0 && (
+                        <ReferenceLine y={drilldownData.avgBaseline / 24} stroke="hsl(var(--muted-foreground))" strokeDasharray="4 2" label={{ value: "Avg/hr", position: "insideTopRight", fontSize: 9, fill: "hsl(var(--muted-foreground))" }} />
+                      )}
+                      <Line type="monotone" dataKey="cost" stroke={CHART_COLORS[0]} strokeWidth={2} dot={false} activeDot={{ r: 3 }} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-muted-foreground mb-2">Top Services by Cost</p>
+                  <div className="overflow-x-auto max-h-[220px] overflow-y-auto">
+                    <table className="w-full text-xs">
+                      <thead className="sticky top-0 bg-background">
+                        <tr className="border-b">
+                          <th className="text-left py-1 font-medium text-muted-foreground">Service</th>
+                          <th className="text-left py-1 font-medium text-muted-foreground">Region</th>
+                          <th className="text-right py-1 font-medium text-muted-foreground">Cost</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(drilldownData.topAssets ?? []).map((a, i) => (
+                          <tr key={i} className="border-b hover:bg-muted/30">
+                            <td className="py-1 font-medium">{a.service}</td>
+                            <td className="py-1 text-muted-foreground font-mono text-[10px]">{a.region}</td>
+                            <td className="py-1 text-right tabular-nums font-semibold">{fmtCurrency(a.cost)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">No detail available</p>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium capitalize">
               Avg Daily Spend Ranked by {dimension}
@@ -568,73 +631,6 @@ export default function DailyCostPage() {
             })()}
           </CardContent>
         </Card>
-      </div>
-
-      {drilldown && (
-        <Card>
-          <CardHeader className="pb-2">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 flex-wrap">
-                <CardTitle className="text-sm font-medium">Spike Detail — {drilldown.date}</CardTitle>
-                {drilldown.incremental > 0 && (
-                  <Badge variant="destructive" className="text-xs">+{fmtCurrency(drilldown.incremental)} above avg</Badge>
-                )}
-              </div>
-              <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => { setDrilldown(null); setDrilldownData(null); }}>✕</Button>
-            </div>
-          </CardHeader>
-          <CardContent>
-            {drilldownLoading ? (
-              <LoadingChart />
-            ) : drilldownData ? (
-              <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground mb-2">Hourly Cost Breakdown</p>
-                  <ResponsiveContainer width="100%" height={180}>
-                    <LineChart data={drilldownData.hourly ?? []} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                      <XAxis dataKey="hour" tick={{ fontSize: 9 }} tickLine={false} axisLine={false} />
-                      <YAxis tick={{ fontSize: 9 }} tickLine={false} axisLine={false} tickFormatter={(v) => fmtCurrencyCompact(v)} width={50} />
-                      <Tooltip formatter={(v: number) => [fmtCurrency(v), "Cost"]} />
-                      {drilldownData.avgBaseline > 0 && (
-                        <ReferenceLine y={drilldownData.avgBaseline / 24} stroke="hsl(var(--muted-foreground))" strokeDasharray="4 2" label={{ value: "Avg/hr", position: "insideTopRight", fontSize: 9, fill: "hsl(var(--muted-foreground))" }} />
-                      )}
-                      <Line type="monotone" dataKey="cost" stroke={CHART_COLORS[0]} strokeWidth={2} dot={false} activeDot={{ r: 3 }} />
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground mb-2">Top Assets by Cost</p>
-                  <div className="overflow-x-auto max-h-[200px] overflow-y-auto">
-                    <table className="w-full text-xs">
-                      <thead className="sticky top-0 bg-background">
-                        <tr className="border-b">
-                          <th className="text-left py-1 font-medium text-muted-foreground">Asset</th>
-                          <th className="text-left py-1 font-medium text-muted-foreground">Service</th>
-                          <th className="text-left py-1 font-medium text-muted-foreground">Region</th>
-                          <th className="text-right py-1 font-medium text-muted-foreground">Cost</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(drilldownData.topAssets ?? []).map((a, i) => (
-                          <tr key={i} className="border-b hover:bg-muted/30">
-                            <td className="py-1 font-mono truncate max-w-[140px]">{a.name || a.service}</td>
-                            <td className="py-1 text-muted-foreground">{a.service}</td>
-                            <td className="py-1 text-muted-foreground font-mono text-[10px]">{a.region}</td>
-                            <td className="py-1 text-right tabular-nums font-semibold">{fmtCurrency(a.cost)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <p className="text-sm text-muted-foreground">No detail available</p>
-            )}
-          </CardContent>
-        </Card>
-      )}
 
       <Card>
         <CardHeader className="pb-2">
