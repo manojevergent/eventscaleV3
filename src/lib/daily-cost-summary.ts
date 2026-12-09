@@ -1,4 +1,5 @@
 import { clickhouse } from "@/lib/clickhouse";
+import { normalizeAwsService } from "@/lib/region-constants";
 
 export interface DailyRow {
   date: string;
@@ -109,10 +110,10 @@ export async function getDailyCostSummary(days = 30): Promise<DailyCostSummary> 
   const rsCostRows = (await rsCostRes.json()) as Array<{ d: string; region: string; service: string; cost: string }>;
   const weightRows = (await weightRes.json()) as Array<{ region: string; service: string; customer: string; weight: string }>;
 
-  // Build weight map: "region|service" -> customer -> weight
+  // Build weight map: "region|normalisedService" -> customer -> weight
   const weightMap = new Map<string, Map<string, number>>();
   for (const r of weightRows) {
-    const key = `${r.region}|${r.service}`;
+    const key = `${r.region}|${normalizeAwsService(r.service)}`;
     if (!weightMap.has(key)) weightMap.set(key, new Map());
     const existing = weightMap.get(key)!.get(r.customer) || 0;
     weightMap.get(key)!.set(r.customer, existing + (Number(r.weight) || 0));
@@ -122,7 +123,7 @@ export async function getDailyCostSummary(days = 30): Promise<DailyCostSummary> 
   const custMap = new Map<string, Map<string, number>>();
   for (const r of rsCostRows) {
     const d = String(r.d).slice(0, 10);
-    const key = `${r.region}|${r.service}`;
+    const key = `${r.region}|${normalizeAwsService(r.service)}`;
     const cost = Number(r.cost) || 0;
     const customers = weightMap.get(key);
 
