@@ -133,33 +133,25 @@ if ! command -v redis-server &>/dev/null; then
   apt-get install -y -qq redis-server > /dev/null
 fi
 
-# Find or create Redis config
+# Write a clean Redis config (overwrite whatever is there)
+mkdir -p /etc/redis /var/lib/redis /var/log/redis
+chown redis:redis /var/lib/redis /var/log/redis 2>/dev/null || true
 REDIS_CONF="/etc/redis/redis.conf"
-if [[ ! -f "$REDIS_CONF" ]]; then
-  # Try alternate location
-  if [[ -f "/etc/redis/default.conf" ]]; then
-    REDIS_CONF="/etc/redis/default.conf"
-  else
-    # Create minimal config if neither exists
-    mkdir -p /etc/redis
-    cat > "$REDIS_CONF" <<'EOF'
-port 6379
+cat > "$REDIS_CONF" <<EOF
+port $REDIS_PORT
 bind 127.0.0.1
 timeout 0
 tcp-backlog 511
 daemonize no
+loglevel notice
+logfile /var/log/redis/redis-server.log
+dir /var/lib/redis
+# Disable RDB persistence — this is a session cache, not a primary store
+save ""
+requirepass $REDIS_PASSWORD
+maxmemory 256mb
+maxmemory-policy allkeys-lru
 EOF
-  fi
-fi
-
-# Configure Redis: localhost-only + password
-sed -i 's/^bind .*/bind 127.0.0.1/' "$REDIS_CONF"
-# Set/replace requirepass
-if grep -q '^requirepass ' "$REDIS_CONF"; then
-  sed -i "s/^requirepass .*/requirepass $REDIS_PASSWORD/" "$REDIS_CONF"
-else
-  echo "requirepass $REDIS_PASSWORD" >> "$REDIS_CONF"
-fi
 
 # Restart Redis to load the new config
 systemctl restart redis-server
