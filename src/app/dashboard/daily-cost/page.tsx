@@ -27,7 +27,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+
 import { SetTitle } from "@/components/set-title";
 import { LoadingChart } from "@/components/charts";
 import { CHART_COLORS } from "@/components/charts";
@@ -449,17 +449,12 @@ export default function DailyCostPage() {
                 </div>
                 <div className="space-y-1 w-32">
                   <Label className="text-xs">Severity</Label>
-                  <Select value={dodSeverity} onValueChange={setDodSeverity}>
-                    <SelectTrigger className="h-8 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="low">Low</SelectItem>
-                      <SelectItem value="medium">Medium</SelectItem>
-                      <SelectItem value="high">High</SelectItem>
-                      <SelectItem value="critical">Critical</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <select value={dodSeverity} onChange={e => setDodSeverity(e.target.value)} className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs">
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="critical">Critical</option>
+                  </select>
                 </div>
                 <Button
                   size="sm"
@@ -496,17 +491,12 @@ export default function DailyCostPage() {
                 </div>
                 <div className="space-y-1 w-32">
                   <Label className="text-xs">Severity</Label>
-                  <Select value={wowSeverity} onValueChange={setWowSeverity}>
-                    <SelectTrigger className="h-8 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="low">Low</SelectItem>
-                      <SelectItem value="medium">Medium</SelectItem>
-                      <SelectItem value="high">High</SelectItem>
-                      <SelectItem value="critical">Critical</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <select value={wowSeverity} onChange={e => setWowSeverity(e.target.value)} className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs">
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="critical">Critical</option>
+                  </select>
                 </div>
                 <Button
                   size="sm"
