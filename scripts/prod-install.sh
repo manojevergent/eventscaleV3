@@ -61,6 +61,19 @@ node --version
 npm --version
 
 step "3/9  ClickHouse (native)"
+# Check if port 9000 is already in use and attempt to free it
+if ss -tuln 2>/dev/null | grep -q ":9000 " || netstat -tuln 2>/dev/null | grep -q ":9000 "; then
+  log "Port 9000 is in use. Attempting to free it..."
+  # Try to stop common services that might occupy port 9000
+  for svc in minio minio-server; do
+    if systemctl is-active --quiet "$svc" 2>/dev/null; then
+      log "  Stopping service: $svc"
+      systemctl stop "$svc" 2>/dev/null || true
+    fi
+  done
+  sleep 1
+fi
+
 if ! command -v clickhouse-server &>/dev/null; then
   curl -fsSL https://packages.clickhouse.com/rpm/lts/repodata/repomd.xml.key | \
     gpg --dearmor -o /usr/share/keyrings/clickhouse-keyring.gpg
