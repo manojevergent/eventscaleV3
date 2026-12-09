@@ -4,8 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import {
   BarChart,
   Bar,
-  LineChart,
-  Line,
+  Cell,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -111,16 +110,18 @@ function StackedTooltip({
   );
 }
 
-function DodTooltip({ active, payload, label }: { active?: boolean; payload?: TooltipPayloadEntry[]; label?: string }) {
+function RankedTooltip({ active, payload }: { active?: boolean; payload?: TooltipPayloadEntry[] }) {
   if (!active || !payload?.length) return null;
-  const val = Number(payload[0]?.value) || 0;
+  const p = payload[0] as TooltipPayloadEntry & { payload?: { dodPct?: number | null; wowPct?: number | null } };
+  const val = Number(p.value) || 0;
+  const dod = p.payload?.dodPct;
+  const wow = p.payload?.wowPct;
   return (
-    <div className="rounded-lg border bg-background/95 px-3 py-2 shadow-xl backdrop-blur text-xs">
-      <p className="font-mono font-semibold">{label}</p>
-      <p className={cn("font-bold mt-0.5", val > 0 ? "text-destructive" : "text-emerald-600")}>
-        DoD: {val > 0 ? "+" : ""}
-        {val.toFixed(1)}%
-      </p>
+    <div className="rounded-lg border bg-background/95 px-3 py-2 shadow-xl backdrop-blur text-xs space-y-1 min-w-[160px]">
+      <p className="font-semibold border-b pb-1">{p.dataKey === "avgDaily" ? "Avg daily" : String(p.dataKey)}</p>
+      <div className="flex justify-between"><span className="text-muted-foreground">Avg/day</span><span className="tabular-nums font-bold">{fmtCurrency(val)}</span></div>
+      {dod != null && <div className="flex justify-between"><span className="text-muted-foreground">DoD</span><span className={cn("tabular-nums", dod > 5 ? "text-destructive" : dod <= 0 ? "text-emerald-600" : "")}>{dod > 0 ? "+" : ""}{dod.toFixed(1)}%</span></div>}
+      {wow != null && <div className="flex justify-between"><span className="text-muted-foreground">WoW</span><span className={cn("tabular-nums", wow > 5 ? "text-destructive" : wow <= 0 ? "text-emerald-600" : "")}>{wow > 0 ? "+" : ""}{wow.toFixed(1)}%</span></div>}
     </div>
   );
 }
@@ -460,38 +461,50 @@ export default function DailyCostPage() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">Day-over-Day % Change (Fleet Total)</CardTitle>
+            <CardTitle className="text-sm font-medium capitalize">
+              Avg Daily Spend Ranked by {dimension}
+            </CardTitle>
           </CardHeader>
           <CardContent>
             {loading ? (
               <LoadingChart />
-            ) : dodChartData.length === 0 ? (
+            ) : topSeries.length === 0 ? (
               <div className="h-48 flex items-center justify-center text-muted-foreground text-sm">No data</div>
-            ) : (
-              <ResponsiveContainer width="100%" height={260}>
-                <LineChart data={dodChartData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                  <XAxis dataKey="date" tick={{ fontSize: 10 }} tickLine={false} axisLine={false} />
-                  <YAxis
-                    tick={{ fontSize: 10 }}
-                    tickLine={false}
-                    axisLine={false}
-                    tickFormatter={(v) => v + "%"}
-                    width={44}
-                  />
-                  <Tooltip content={<DodTooltip />} />
-                  <ReferenceLine y={0} stroke="hsl(var(--muted-foreground))" strokeDasharray="4 2" strokeWidth={1} />
-                  <Line
-                    type="monotone"
-                    dataKey="dod"
-                    stroke={CHART_COLORS[0]}
-                    strokeWidth={2}
-                    dot={false}
-                    activeDot={{ r: 4 }}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            )}
+            ) : (() => {
+              const ranked = [...topSeries]
+                .map((s, i) => ({ ...s, color: CHART_COLORS[i % CHART_COLORS.length] }))
+                .sort((a, b) => b.avgDaily - a.avgDaily);
+              const maxVal = ranked[0]?.avgDaily ?? 1;
+              return (
+                <ResponsiveContainer width="100%" height={Math.max(200, ranked.length * 36 + 20)}>
+                  <BarChart layout="vertical" data={ranked} margin={{ top: 4, right: 70, left: 4, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" horizontal={false} />
+                    <XAxis
+                      type="number"
+                      tick={{ fontSize: 10 }}
+                      tickLine={false}
+                      axisLine={false}
+                      tickFormatter={(v) => fmtCurrencyCompact(v)}
+                      domain={[0, maxVal * 1.15]}
+                    />
+                    <YAxis
+                      type="category"
+                      dataKey="name"
+                      tick={{ fontSize: 10 }}
+                      tickLine={false}
+                      axisLine={false}
+                      width={90}
+                    />
+                    <Tooltip content={(props) => <RankedTooltip active={props.active} payload={props.payload as TooltipPayloadEntry[] | undefined} />} />
+                    <Bar dataKey="avgDaily" radius={[0, 3, 3, 0]} label={{ position: "right", fontSize: 10, formatter: (v: number) => fmtCurrencyCompact(v) }}>
+                      {ranked.map((entry) => (
+                        <Cell key={entry.name} fill={entry.color} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              );
+            })()}
           </CardContent>
         </Card>
       </div>
