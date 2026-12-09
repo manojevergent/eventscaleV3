@@ -35,7 +35,7 @@ echo "  Output : $BUNDLE"
 echo "---------------------------------------------"
 
 # Verify clickhouse-client is reachable via Docker exec
-if ! docker exec eventscale-clickhouse clickhouse-client --query "SELECT 1" > /dev/null 2>&1; then
+if ! docker exec eventscale-clickhouse clickhouse-client ${CH_PASSWORD:+--password="$CH_PASSWORD"} --query "SELECT 1" > /dev/null 2>&1; then
   echo "ERROR: Cannot connect to eventscale-clickhouse Docker container."
   echo "       Make sure: cd eventscale && docker compose up -d"
   exit 1
@@ -79,8 +79,8 @@ for TABLE in "${TABLES[@]}"; do
   echo "  ...   $TABLE ($COUNT rows)"
   docker exec eventscale-clickhouse clickhouse-client \
     --database="$CH_DB" --user="$CH_USER" ${CH_PASSWORD:+--password="$CH_PASSWORD"} \
-    --query="SELECT * FROM $TABLE FORMAT NativeWithNames" \
-    > "$DUMP_DIR/${TABLE}.native"
+    --query="SELECT * FROM $TABLE FORMAT TabSeparatedWithNames" \
+    > "$DUMP_DIR/${TABLE}.tsv"
 done
 
 # Optional: also export audit_log (can be large)
@@ -88,8 +88,8 @@ if [[ "${EXPORT_AUDIT_LOG:-false}" == "true" ]]; then
   echo "  ...   audit_log (EXPORT_AUDIT_LOG=true)"
   docker exec eventscale-clickhouse clickhouse-client \
     --database="$CH_DB" --user="$CH_USER" ${CH_PASSWORD:+--password="$CH_PASSWORD"} \
-    --query="SELECT * FROM audit_log WHERE timestamp > now() - INTERVAL 90 DAY FORMAT NativeWithNames" \
-    > "$DUMP_DIR/audit_log.native"
+    --query="SELECT * FROM audit_log WHERE timestamp > now() - INTERVAL 90 DAY FORMAT TabSeparatedWithNames" \
+    > "$DUMP_DIR/audit_log.tsv"
 fi
 
 # Bundle

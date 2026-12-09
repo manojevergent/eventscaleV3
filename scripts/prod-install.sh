@@ -366,12 +366,12 @@ if [[ -n "$DUMP_TAR" ]]; then
 
   CH_IMPORT="clickhouse-client --host=127.0.0.1 --port=$CH_NATIVE_PORT --user=default --password=$CH_PASSWORD --database=eventscale"
 
-  for F in "$DUMP_DIR"/*.native; do
-    TABLE=$(basename "$F" .native)
+  for F in "$DUMP_DIR"/*.tsv; do
+    TABLE=$(basename "$F" .tsv)
     FSIZE=$(du -sh "$F" | cut -f1)
     log "  Importing $TABLE ($FSIZE)..."
-    # NativeWithNames auto-creates columns mapping; no need to ALTER first.
-    $CH_IMPORT --query="INSERT INTO $TABLE FORMAT NativeWithNames" < "$F" || \
+    # TabSeparatedWithNames auto-creates columns mapping; no need to ALTER first.
+    $CH_IMPORT --query="INSERT INTO $TABLE FORMAT TabSeparatedWithNames" < "$F" || \
       log "  WARNING: $TABLE import failed (may not exist yet — schema will create it on first boot)"
   done
 
