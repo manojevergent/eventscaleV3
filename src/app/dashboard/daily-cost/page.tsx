@@ -437,7 +437,7 @@ export default function DailyCostPage() {
                     const dimVal = soloSeries ?? "";
                     fetch(`/api/cost/daily-avg/drilldown?date=${fullDate}&dimension=${encodeURIComponent(dim)}&value=${encodeURIComponent(dimVal)}`)
                       .then((r) => r.json())
-                      .then((d) => { setDrilldownData(d); setDrilldownLoading(false); })
+                      .then((d) => { setDrilldownData(d?.error ? null : d); setDrilldownLoading(false); })
                       .catch(() => setDrilldownLoading(false));
                   }}
                 >

@@ -35,13 +35,13 @@ export async function GET(request: NextRequest) {
       clickhouse.query({
         query: `SELECT
             a.id AS asset_id,
-            if(a.name != '', a.name, a.id) AS name,
-            a.type, a.region, a.service,
+            if(a.name != '', a.name, a.service) AS name,
+            a.region, a.service,
             sum(rc.cost_usd) AS cost
           FROM eventscale.resource_cost rc
           LEFT JOIN eventscale.infra_assets a FINAL ON a.region = rc.region AND a.service = rc.service
           WHERE toDate(rc.timestamp) = '${esc(date)}'
-          GROUP BY asset_id, name, a.type, a.region, a.service
+          GROUP BY asset_id, name, a.region, a.service
           ORDER BY cost DESC
           LIMIT 20`,
         format: "JSONEachRow",
@@ -80,7 +80,7 @@ export async function GET(request: NextRequest) {
       })),
       topAssets: assetRows.map((r) => ({
         name: r.name,
-        type: r.type,
+        type: r.service,
         region: r.region,
         service: r.service,
         cost: round2(Number(r.cost)),
