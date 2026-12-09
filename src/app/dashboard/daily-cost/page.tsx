@@ -27,6 +27,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 import { SetTitle } from "@/components/set-title";
+import { useTimeTravel } from "@/lib/use-time-travel";
 import { LoadingChart } from "@/components/charts";
 import { CHART_COLORS } from "@/components/charts";
 import { fmtCurrency, fmtCurrencyCompact } from "@/lib/format";
@@ -164,7 +165,12 @@ function ChartLegend({
 }
 
 export default function DailyCostPage() {
+  const globalTime = useTimeTravel();
   const [days, setDays] = useState(30);
+
+  useEffect(() => {
+    if (globalTime.days) setDays(globalTime.days);
+  }, [globalTime.days]);
   const [dimension, setDimension] = useState<"region" | "customer">("region");
   const [data, setData] = useState<DailyCostSummary | null>(null);
   const [loading, setLoading] = useState(true);
