@@ -65,13 +65,16 @@ function StackedTooltip({
   active,
   payload,
   label,
+  avgLine,
 }: {
   active?: boolean;
   payload?: TooltipPayloadEntry[];
   label?: string;
+  avgLine?: number;
 }) {
   if (!active || !payload?.length) return null;
   const total = payload.reduce((s, p) => s + (Number(p.value) || 0), 0);
+  const incremental = avgLine != null ? total - avgLine : null;
   return (
     <div className="rounded-lg border bg-background/95 p-3 shadow-xl backdrop-blur text-xs space-y-1 min-w-[180px]">
       <p className="font-semibold border-b pb-1 font-mono">{label}</p>
@@ -79,8 +82,24 @@ function StackedTooltip({
         <span>Total</span>
         <span>{fmtCurrency(total)}</span>
       </div>
+      {avgLine != null && (
+        <div className="flex justify-between border-t pt-1">
+          <span className="text-muted-foreground">Avg baseline</span>
+          <span className="tabular-nums">{fmtCurrency(avgLine)}</span>
+        </div>
+      )}
+      {incremental != null && (
+        <div className="flex justify-between font-semibold">
+          <span className={incremental > 0 ? "text-destructive" : "text-emerald-600"}>
+            {incremental > 0 ? "Above avg" : "Below avg"}
+          </span>
+          <span className={cn("tabular-nums", incremental > 0 ? "text-destructive" : "text-emerald-600")}>
+            {incremental > 0 ? "+" : ""}{fmtCurrency(incremental)}
+          </span>
+        </div>
+      )}
       {[...payload].reverse().map((p, i) => (
-        <div key={i} className="flex items-center justify-between gap-2">
+        <div key={i} className="flex items-center justify-between gap-2 border-t pt-1 first:border-0 first:pt-0">
           <span className="flex items-center gap-1">
             <span className="h-2 w-2 rounded-sm flex-shrink-0" style={{ background: p.color }} />
             <span className="text-muted-foreground truncate max-w-[100px]">{p.dataKey}</span>
@@ -154,6 +173,9 @@ export default function DailyCostPage() {
     setSoloSeries((prev) => (prev === name ? null : name));
   }, []);
 
+  const [avgMode, setAvgMode] = useState<"auto" | "manual">("auto");
+  const [manualAvgStr, setManualAvgStr] = useState("");
+
   const [dodThreshold, setDodThreshold] = useState("20");
   const [dodSeverity, setDodSeverity] = useState("medium");
   const [wowThreshold, setWowThreshold] = useState("25");
@@ -179,6 +201,20 @@ export default function DailyCostPage() {
   const legendItems = topSeries.map((s, i) => ({ name: s.name, color: CHART_COLORS[i % CHART_COLORS.length] }));
   const visibleSeries = soloSeries ? topSeries.filter((s) => s.name === soloSeries) : topSeries;
   const fleetDaily = data?.fleetDaily ?? [];
+
+  // Compute auto avg from visible series daily totals
+  const dailyTotalsVisible = (data?.dates ?? []).map((date) =>
+    visibleSeries.reduce((sum, s) => {
+      const row = s.series.find((r) => r.date === date);
+      return sum + (row?.total ?? 0);
+    }, 0)
+  );
+  const autoAvg = dailyTotalsVisible.length > 0
+    ? dailyTotalsVisible.reduce((a, b) => a + b, 0) / dailyTotalsVisible.length
+    : 0;
+  const effectiveAvg = avgMode === "manual" && manualAvgStr !== ""
+    ? Math.max(0, Number(manualAvgStr) || 0)
+    : autoAvg;
 
   const barChartData = (data?.dates ?? []).map((date) => {
     const point: Record<string, string | number> = { date: date.slice(5) };
@@ -355,7 +391,16 @@ export default function DailyCostPage() {
                     tickFormatter={(v) => fmtCurrencyCompact(v)}
                     width={56}
                   />
-                  <Tooltip content={<StackedTooltip />} />
+                  <Tooltip content={(props) => <StackedTooltip active={props.active} payload={props.payload as TooltipPayloadEntry[] | undefined} label={String(props.label ?? "")} avgLine={effectiveAvg} />} />
+                  {effectiveAvg > 0 && (
+                    <ReferenceLine
+                      y={effectiveAvg}
+                      stroke="hsl(var(--foreground))"
+                      strokeDasharray="5 3"
+                      strokeWidth={1.5}
+                      label={{ value: `Avg ${fmtCurrencyCompact(effectiveAvg)}`, position: "insideTopRight", fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
+                    />
+                  )}
                   {visibleSeries.map((s, i) => {
                     const originalIdx = topSeries.findIndex((t) => t.name === s.name);
                     const isLast = visibleSeries[visibleSeries.length - 1]?.name === s.name;
@@ -372,6 +417,42 @@ export default function DailyCostPage() {
                 </BarChart>
               </ResponsiveContainer>
               <ChartLegend series={legendItems} solo={soloSeries} onToggle={toggleSeries} />
+              <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-2">
+                <span className="text-xs text-muted-foreground">Avg baseline:</span>
+                <button
+                  onClick={() => setAvgMode("auto")}
+                  className={cn(
+                    "text-xs px-2 py-0.5 rounded border transition-colors",
+                    avgMode === "auto" ? "bg-primary text-primary-foreground border-primary" : "border-input hover:bg-muted"
+                  )}
+                >
+                  Auto — {fmtCurrency(autoAvg)}/day
+                </button>
+                <button
+                  onClick={() => setAvgMode("manual")}
+                  className={cn(
+                    "text-xs px-2 py-0.5 rounded border transition-colors",
+                    avgMode === "manual" ? "bg-primary text-primary-foreground border-primary" : "border-input hover:bg-muted"
+                  )}
+                >
+                  Manual
+                </button>
+                {avgMode === "manual" && (
+                  <div className="flex items-center gap-1">
+                    <span className="text-xs text-muted-foreground">$</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={manualAvgStr}
+                      onChange={(e) => setManualAvgStr(e.target.value)}
+                      placeholder={String(Math.round(autoAvg))}
+                      className="h-6 w-28 rounded border border-input bg-background px-2 text-xs tabular-nums"
+                    />
+                    <span className="text-xs text-muted-foreground">/day</span>
+                  </div>
+                )}
+              </div>
               </>
             )}
           </CardContent>
