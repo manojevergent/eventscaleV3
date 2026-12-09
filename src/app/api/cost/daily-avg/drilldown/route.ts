@@ -29,6 +29,7 @@ export async function GET(request: NextRequest) {
         query: `SELECT toStartOfHour(timestamp) AS hour_ts, sum(cost_usd) AS cost
           FROM eventscale.resource_cost
           WHERE toDate(timestamp) = '${esc(date)}'
+            ${dimension === "region" && value ? `AND region = '${esc(value)}'` : ""}
           GROUP BY hour_ts ORDER BY hour_ts`,
         format: "JSONEachRow",
       }),
@@ -36,6 +37,7 @@ export async function GET(request: NextRequest) {
         query: `SELECT region, service, sum(cost_usd) AS cost
           FROM eventscale.resource_cost
           WHERE toDate(timestamp) = '${esc(date)}'
+            ${dimension === "region" && value ? `AND region = '${esc(value)}'` : ""}
           GROUP BY region, service
           ORDER BY cost DESC
           LIMIT 20`,
