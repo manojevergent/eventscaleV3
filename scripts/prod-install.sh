@@ -180,17 +180,12 @@ fi
 mkdir -p "$APP_DIR"
 
 step "6/9  Application code"
-# Prefer a pre-uploaded tarball; fall back to git clone.
-APP_TAR=$(ls /home/*/*.tar.gz 2>/dev/null | head -1 || ls /root/*.tar.gz 2>/dev/null | head -1 || true)
+# Always clone from GitHub — data dump (prod-data-dump-*.tar.gz) is imported in step 9.
+if true; then
+  APP_TAR=""
+fi
 if [[ -n "$APP_TAR" ]]; then
-  log "Installing from tarball: $APP_TAR"
-  # Extract to a temp dir, then move to APP_DIR
-  TMP_SRC=$(mktemp -d)
-  tar -xzf "$APP_TAR" -C "$TMP_SRC"
-  # Find the innermost directory with package.json
-  SRC_DIR=$(find "$TMP_SRC" -name "package.json" -not -path "*/node_modules/*" -maxdepth 4 | head -1 | xargs dirname)
-  rsync -a --delete "$SRC_DIR/" "$APP_DIR/"
-  rm -rf "$TMP_SRC"
+  :  # unused path kept for structure
 else
   log "Cloning from GitHub: $GITHUB_REPO (branch: $GITHUB_BRANCH)"
   if [[ -d "$APP_DIR/.git" ]]; then
