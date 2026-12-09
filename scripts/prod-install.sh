@@ -143,8 +143,17 @@ else
   echo "requirepass $REDIS_PASSWORD" >> "$REDIS_CONF"
 fi
 
-systemctl enable --now redis-server
-redis-cli -a "$REDIS_PASSWORD" ping | grep -q PONG || die "Redis not responding"
+# Restart Redis to load the new config
+systemctl restart redis-server
+sleep 2  # Wait for Redis to fully start with new config
+
+# Test Redis connectivity
+if ! redis-cli -a "$REDIS_PASSWORD" ping 2>/dev/null | grep -q PONG; then
+  log "ERROR: Redis test failed. Checking config..."
+  tail -5 "$REDIS_CONF" | grep requirepass
+  die "Redis not responding to auth. Check $REDIS_CONF"
+fi
+log "✓ Redis ready with password auth"
 
 step "5/9  App user and directory"
 if ! id "$APP_USER" &>/dev/null; then
