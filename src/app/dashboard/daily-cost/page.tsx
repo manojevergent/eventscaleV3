@@ -108,33 +108,34 @@ function DodTooltip({ active, payload, label }: { active?: boolean; payload?: To
 
 function ChartLegend({
   series,
-  hidden,
+  solo,
   onToggle,
 }: {
   series: Array<{ name: string; color: string }>;
-  hidden: Set<string>;
+  solo: string | null;
   onToggle: (name: string) => void;
 }) {
   return (
     <div className="flex flex-wrap gap-x-3 gap-y-1.5 mt-2 px-1">
       {series.map((s) => {
-        const inactive = hidden.has(s.name);
+        const inactive = solo !== null && solo !== s.name;
+        const active = solo === s.name;
         return (
           <button
             key={s.name}
             onClick={() => onToggle(s.name)}
             className={cn(
-              "flex items-center gap-1.5 text-xs rounded px-1.5 py-0.5 transition-opacity select-none",
-              inactive ? "opacity-35" : "opacity-100",
-              "hover:bg-muted"
+              "flex items-center gap-1.5 text-xs rounded px-1.5 py-0.5 transition-all select-none",
+              inactive ? "opacity-30" : "opacity-100",
+              active ? "ring-1 ring-offset-1 ring-border bg-muted" : "hover:bg-muted"
             )}
-            title={inactive ? `Show ${s.name}` : `Hide ${s.name}`}
+            title={active ? `Show all` : `Isolate ${s.name}`}
           >
             <span
               className="h-2.5 w-2.5 rounded-sm flex-shrink-0"
               style={{ background: s.color }}
             />
-            <span className={cn("font-mono", inactive && "line-through")}>{s.name}</span>
+            <span className="font-mono">{s.name}</span>
           </button>
         );
       })}
@@ -147,14 +148,10 @@ export default function DailyCostPage() {
   const [dimension, setDimension] = useState<"region" | "customer">("region");
   const [data, setData] = useState<DailyCostSummary | null>(null);
   const [loading, setLoading] = useState(true);
-  const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(new Set());
+  const [soloSeries, setSoloSeries] = useState<string | null>(null);
 
   const toggleSeries = useCallback((name: string) => {
-    setHiddenSeries((prev) => {
-      const next = new Set(prev);
-      next.has(name) ? next.delete(name) : next.add(name);
-      return next;
-    });
+    setSoloSeries((prev) => (prev === name ? null : name));
   }, []);
 
   const [dodThreshold, setDodThreshold] = useState("20");
@@ -177,11 +174,10 @@ export default function DailyCostPage() {
   const dimSeries: DimSeries[] = dimension === "region" ? (data?.byRegion ?? []) : (data?.byCustomer ?? []);
   const topSeries = dimSeries.slice(0, 8);
 
-  // Reset hidden series when dimension or data changes
-  useEffect(() => { setHiddenSeries(new Set()); }, [dimension]);
+  useEffect(() => { setSoloSeries(null); }, [dimension]);
 
   const legendItems = topSeries.map((s, i) => ({ name: s.name, color: CHART_COLORS[i % CHART_COLORS.length] }));
-  const visibleSeries = topSeries.filter((s) => !hiddenSeries.has(s.name));
+  const visibleSeries = soloSeries ? topSeries.filter((s) => s.name === soloSeries) : topSeries;
   const fleetDaily = data?.fleetDaily ?? [];
 
   const barChartData = (data?.dates ?? []).map((date) => {
@@ -375,7 +371,7 @@ export default function DailyCostPage() {
                   })}
                 </BarChart>
               </ResponsiveContainer>
-              <ChartLegend series={legendItems} hidden={hiddenSeries} onToggle={toggleSeries} />
+              <ChartLegend series={legendItems} solo={soloSeries} onToggle={toggleSeries} />
               </>
             )}
           </CardContent>
