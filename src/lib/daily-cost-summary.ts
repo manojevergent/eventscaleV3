@@ -38,7 +38,6 @@ function pct(curr: number, prev: number): number | null {
 
 function buildSeries(
   rawMap: Map<string, Map<string, number>>,
-  allDates: string[],
   windowDates: string[],
   outputDates: string[]
 ): DimSeries[] {
@@ -77,7 +76,8 @@ function buildSeries(
 export async function getDailyCostSummary(days = 30): Promise<DailyCostSummary> {
   const window = days + 7;
 
-  const [regionRes, custRes] = await Promise.all([
+  // Fetch region timeseries + per-region/service daily cost + asset weights in parallel
+  const [regionRes, rsCostRes, weightRes] = await Promise.all([
     clickhouse.query({
       query: `SELECT toDate(timestamp) AS d, region, sum(cost_usd) AS cost
         FROM eventscale.resource_cost
@@ -86,25 +86,66 @@ export async function getDailyCostSummary(days = 30): Promise<DailyCostSummary> 
       format: "JSONEachRow",
     }),
     clickhouse.query({
-      query: `SELECT toDate(rc.timestamp) AS d,
-               if(c.name != '', c.name, 'Platform / Shared') AS customer,
-               sum(rc.cost_usd * if(l.share > 0, l.share, 1.0)) AS cost
-        FROM eventscale.resource_cost rc
-        LEFT JOIN eventscale.infra_assets a ON a.region = rc.region AND a.service = rc.service
-        LEFT JOIN eventscale.customer_asset_links l ON l.asset_id = a.id AND l.unlinked = 0
-        LEFT JOIN eventscale.customers c ON c.id = l.customer_id
-        WHERE rc.timestamp >= now() - INTERVAL ${window} DAY
-        GROUP BY d, customer ORDER BY d`,
+      query: `SELECT toDate(timestamp) AS d, region, service, sum(cost_usd) AS cost
+        FROM eventscale.resource_cost
+        WHERE timestamp >= now() - INTERVAL ${window} DAY
+        GROUP BY d, region, service ORDER BY d`,
+      format: "JSONEachRow",
+    }),
+    clickhouse.query({
+      query: `SELECT
+          a.region, a.service,
+          if(c.name != '', c.name, 'Platform / Shared') AS customer,
+          sum(a.est_monthly_cost * if(l.share > 0, l.share, 1.0)) AS weight
+        FROM eventscale.infra_assets a FINAL
+        LEFT JOIN eventscale.customer_asset_links l FINAL ON l.asset_id = a.id AND l.unlinked = 0
+        LEFT JOIN eventscale.customers c FINAL ON c.id = l.customer_id
+        GROUP BY a.region, a.service, customer`,
       format: "JSONEachRow",
     }),
   ]);
 
   const regionRows = (await regionRes.json()) as Array<{ d: string; region: string; cost: string }>;
-  const custRows = (await custRes.json()) as Array<{ d: string; customer: string; cost: string }>;
+  const rsCostRows = (await rsCostRes.json()) as Array<{ d: string; region: string; service: string; cost: string }>;
+  const weightRows = (await weightRes.json()) as Array<{ region: string; service: string; customer: string; weight: string }>;
+
+  // Build weight map: "region|service" -> customer -> weight
+  const weightMap = new Map<string, Map<string, number>>();
+  for (const r of weightRows) {
+    const key = `${r.region}|${r.service}`;
+    if (!weightMap.has(key)) weightMap.set(key, new Map());
+    const existing = weightMap.get(key)!.get(r.customer) || 0;
+    weightMap.get(key)!.set(r.customer, existing + (Number(r.weight) || 0));
+  }
+
+  // Build customer cost map using normalized weights
+  const custMap = new Map<string, Map<string, number>>();
+  for (const r of rsCostRows) {
+    const d = String(r.d).slice(0, 10);
+    const key = `${r.region}|${r.service}`;
+    const cost = Number(r.cost) || 0;
+    const customers = weightMap.get(key);
+
+    if (!customers || customers.size === 0) {
+      // No asset mapping — attribute to Platform / Shared
+      const name = "Platform / Shared";
+      if (!custMap.has(name)) custMap.set(name, new Map());
+      custMap.get(name)!.set(d, (custMap.get(name)!.get(d) || 0) + cost);
+    } else {
+      const totalWeight = Array.from(customers.values()).reduce((s, w) => s + w, 0);
+      for (const [customer, w] of customers.entries()) {
+        const share = totalWeight > 0 ? w / totalWeight : 1 / customers.size;
+        if (!custMap.has(customer)) custMap.set(customer, new Map());
+        custMap.get(customer)!.set(d, (custMap.get(customer)!.get(d) || 0) + cost * share);
+      }
+    }
+  }
 
   const allWindowDates = new Set<string>();
   for (const r of regionRows) allWindowDates.add(String(r.d).slice(0, 10));
-  for (const r of custRows) allWindowDates.add(String(r.d).slice(0, 10));
+  for (const [, dateMap] of custMap.entries()) {
+    for (const d of dateMap.keys()) allWindowDates.add(d);
+  }
   const windowDates = Array.from(allWindowDates).sort();
 
   const cutoff = windowDates.length > days ? windowDates[windowDates.length - days] : windowDates[0] || "";
@@ -115,14 +156,6 @@ export async function getDailyCostSummary(days = 30): Promise<DailyCostSummary> 
     const d = String(r.d).slice(0, 10);
     if (!regionMap.has(r.region)) regionMap.set(r.region, new Map());
     regionMap.get(r.region)!.set(d, (regionMap.get(r.region)!.get(d) || 0) + Number(r.cost));
-  }
-
-  const custMap = new Map<string, Map<string, number>>();
-  for (const r of custRows) {
-    const d = String(r.d).slice(0, 10);
-    const name = r.customer || "Platform / Shared";
-    if (!custMap.has(name)) custMap.set(name, new Map());
-    custMap.get(name)!.set(d, (custMap.get(name)!.get(d) || 0) + Number(r.cost));
   }
 
   const fleetByDate = new Map<string, number>();
@@ -150,8 +183,8 @@ export async function getDailyCostSummary(days = 30): Promise<DailyCostSummary> 
 
   return {
     dates: outputDates,
-    byRegion: buildSeries(regionMap, windowDates, windowDates, outputDates),
-    byCustomer: buildSeries(custMap, windowDates, windowDates, outputDates),
+    byRegion: buildSeries(regionMap, windowDates, outputDates),
+    byCustomer: buildSeries(custMap, windowDates, outputDates),
     fleetDaily,
   };
 }

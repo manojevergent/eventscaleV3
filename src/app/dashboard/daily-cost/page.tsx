@@ -5,6 +5,8 @@ import {
   BarChart,
   Bar,
   Cell,
+  LineChart,
+  Line,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -59,6 +61,17 @@ interface TooltipPayloadEntry {
   dataKey?: string | number;
   value?: number;
   color?: string;
+}
+
+interface DrilldownPayload {
+  date: string;
+  dimension: string;
+  dimensionValue: string;
+  total: number;
+  avgBaseline: number;
+  incremental: number;
+  hourly: Array<{ hour: string; cost: number }>;
+  topAssets: Array<{ name: string; type: string; region: string; service: string; cost: number }>;
 }
 
 function StackedTooltip({
@@ -188,6 +201,9 @@ export default function DailyCostPage() {
   const [wowThreshold, setWowThreshold] = useState("25");
   const [wowSeverity, setWowSeverity] = useState("medium");
   const [alertSaving, setAlertSaving] = useState<string | null>(null);
+  const [drilldown, setDrilldown] = useState<{ date: string; total: number; incremental: number } | null>(null);
+  const [drilldownData, setDrilldownData] = useState<DrilldownPayload | null>(null);
+  const [drilldownLoading, setDrilldownLoading] = useState(false);
 
   useEffect(() => {
     setLoading(true);
@@ -201,12 +217,18 @@ export default function DailyCostPage() {
   }, [days]);
 
   const dimSeries: DimSeries[] = dimension === "region" ? (data?.byRegion ?? []) : (data?.byCustomer ?? []);
+  const allSeries = dimSeries;
   const topSeries = dimSeries.slice(0, 8);
+  const otherSeries = dimSeries.slice(8);
 
-  useEffect(() => { setSoloSeries(null); }, [dimension]);
+  useEffect(() => { setSoloSeries(null); setDrilldown(null); setDrilldownData(null); }, [dimension]);
 
-  const legendItems = topSeries.map((s, i) => ({ name: s.name, color: CHART_COLORS[i % CHART_COLORS.length] }));
+  const legendItems = [
+    ...topSeries.map((s, i) => ({ name: s.name, color: CHART_COLORS[i % CHART_COLORS.length] })),
+    ...(otherSeries.length > 0 ? [{ name: "Others", color: "#94a3b8" }] : []),
+  ];
   const visibleSeries = soloSeries ? topSeries.filter((s) => s.name === soloSeries) : topSeries;
+  const showOthers = otherSeries.length > 0 && !soloSeries;
   const fleetDaily = data?.fleetDaily ?? [];
 
   // Compute auto avg from visible series daily totals
@@ -223,11 +245,21 @@ export default function DailyCostPage() {
     ? Math.max(0, Number(manualAvgStr) || 0)
     : autoAvg;
 
+  const shortToFullDate: Record<string, string> = Object.fromEntries(
+    (data?.dates ?? []).map((d) => [d.slice(5), d])
+  );
+
   const barChartData = (data?.dates ?? []).map((date) => {
     const point: Record<string, string | number> = { date: date.slice(5) };
     for (const s of topSeries) {
       const row = s.series.find((r) => r.date === date);
       point[s.name] = row?.total ?? 0;
+    }
+    if (otherSeries.length > 0) {
+      point["Others"] = otherSeries.reduce((sum, s) => {
+        const row = s.series.find((r) => r.date === date);
+        return sum + (row?.total ?? 0);
+      }, 0);
     }
     return point;
   });
@@ -388,7 +420,27 @@ export default function DailyCostPage() {
             ) : (
               <>
               <ResponsiveContainer width="100%" height={240}>
-                <BarChart data={barChartData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                <BarChart
+                  data={barChartData}
+                  margin={{ top: 4, right: 8, left: 0, bottom: 0 }}
+                  style={{ cursor: "pointer" }}
+                  onClick={(chartData) => {
+                    if (!chartData?.activePayload?.length) return;
+                    const total = (chartData.activePayload as Array<{ value: number }>).reduce((s, p) => s + (p.value || 0), 0);
+                    if (effectiveAvg > 0 && total <= effectiveAvg) return;
+                    const shortDate = chartData.activeLabel as string;
+                    const fullDate = shortToFullDate[shortDate] ?? shortDate;
+                    setDrilldown({ date: fullDate, total, incremental: total - effectiveAvg });
+                    setDrilldownData(null);
+                    setDrilldownLoading(true);
+                    const dim = soloSeries ? dimension : "all";
+                    const dimVal = soloSeries ?? "";
+                    fetch(`/api/cost/daily-avg/drilldown?date=${fullDate}&dimension=${encodeURIComponent(dim)}&value=${encodeURIComponent(dimVal)}`)
+                      .then((r) => r.json())
+                      .then((d) => { setDrilldownData(d); setDrilldownLoading(false); })
+                      .catch(() => setDrilldownLoading(false));
+                  }}
+                >
                   <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
                   <XAxis dataKey="date" tick={{ fontSize: 10 }} tickLine={false} axisLine={false} />
                   <YAxis
@@ -410,7 +462,7 @@ export default function DailyCostPage() {
                   )}
                   {visibleSeries.map((s, i) => {
                     const originalIdx = topSeries.findIndex((t) => t.name === s.name);
-                    const isLast = visibleSeries[visibleSeries.length - 1]?.name === s.name;
+                    const isLast = !showOthers && visibleSeries[visibleSeries.length - 1]?.name === s.name;
                     return (
                       <Bar
                         key={s.name}
@@ -421,6 +473,9 @@ export default function DailyCostPage() {
                       />
                     );
                   })}
+                  {showOthers && (
+                    <Bar key="Others" dataKey="Others" stackId="a" fill="#94a3b8" radius={[2, 2, 0, 0]} />
+                  )}
                 </BarChart>
               </ResponsiveContainer>
               <ChartLegend series={legendItems} solo={soloSeries} onToggle={toggleSeries} />
@@ -474,15 +529,15 @@ export default function DailyCostPage() {
           <CardContent>
             {loading ? (
               <LoadingChart />
-            ) : topSeries.length === 0 ? (
+            ) : allSeries.length === 0 ? (
               <div className="h-48 flex items-center justify-center text-muted-foreground text-sm">No data</div>
             ) : (() => {
-              const ranked = [...topSeries]
+              const ranked = [...allSeries]
                 .map((s, i) => ({ ...s, color: CHART_COLORS[i % CHART_COLORS.length] }))
                 .sort((a, b) => b.avgDaily - a.avgDaily);
               const maxVal = ranked[0]?.avgDaily ?? 1;
               return (
-                <ResponsiveContainer width="100%" height={Math.max(200, ranked.length * 36 + 20)}>
+                <ResponsiveContainer width="100%" height={Math.max(200, ranked.length * 32 + 20)}>
                   <BarChart layout="vertical" data={ranked} margin={{ top: 4, right: 70, left: 4, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" horizontal={false} />
                     <XAxis
@@ -515,6 +570,72 @@ export default function DailyCostPage() {
         </Card>
       </div>
 
+      {drilldown && (
+        <Card>
+          <CardHeader className="pb-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 flex-wrap">
+                <CardTitle className="text-sm font-medium">Spike Detail — {drilldown.date}</CardTitle>
+                {drilldown.incremental > 0 && (
+                  <Badge variant="destructive" className="text-xs">+{fmtCurrency(drilldown.incremental)} above avg</Badge>
+                )}
+              </div>
+              <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => { setDrilldown(null); setDrilldownData(null); }}>✕</Button>
+            </div>
+          </CardHeader>
+          <CardContent>
+            {drilldownLoading ? (
+              <LoadingChart />
+            ) : drilldownData ? (
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                <div>
+                  <p className="text-xs font-medium text-muted-foreground mb-2">Hourly Cost Breakdown</p>
+                  <ResponsiveContainer width="100%" height={180}>
+                    <LineChart data={drilldownData.hourly} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                      <XAxis dataKey="hour" tick={{ fontSize: 9 }} tickLine={false} axisLine={false} />
+                      <YAxis tick={{ fontSize: 9 }} tickLine={false} axisLine={false} tickFormatter={(v) => fmtCurrencyCompact(v)} width={50} />
+                      <Tooltip formatter={(v: number) => [fmtCurrency(v), "Cost"]} />
+                      {drilldownData.avgBaseline > 0 && (
+                        <ReferenceLine y={drilldownData.avgBaseline / 24} stroke="hsl(var(--muted-foreground))" strokeDasharray="4 2" label={{ value: "Avg/hr", position: "insideTopRight", fontSize: 9, fill: "hsl(var(--muted-foreground))" }} />
+                      )}
+                      <Line type="monotone" dataKey="cost" stroke={CHART_COLORS[0]} strokeWidth={2} dot={false} activeDot={{ r: 3 }} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-muted-foreground mb-2">Top Assets by Cost</p>
+                  <div className="overflow-x-auto max-h-[200px] overflow-y-auto">
+                    <table className="w-full text-xs">
+                      <thead className="sticky top-0 bg-background">
+                        <tr className="border-b">
+                          <th className="text-left py-1 font-medium text-muted-foreground">Asset</th>
+                          <th className="text-left py-1 font-medium text-muted-foreground">Service</th>
+                          <th className="text-left py-1 font-medium text-muted-foreground">Region</th>
+                          <th className="text-right py-1 font-medium text-muted-foreground">Cost</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {drilldownData.topAssets.map((a, i) => (
+                          <tr key={i} className="border-b hover:bg-muted/30">
+                            <td className="py-1 font-mono truncate max-w-[140px]">{a.name || a.service}</td>
+                            <td className="py-1 text-muted-foreground">{a.service}</td>
+                            <td className="py-1 text-muted-foreground font-mono text-[10px]">{a.region}</td>
+                            <td className="py-1 text-right tabular-nums font-semibold">{fmtCurrency(a.cost)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">No detail available</p>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-sm font-medium capitalize">
@@ -526,7 +647,7 @@ export default function DailyCostPage() {
             <div className="p-4">
               <LoadingChart />
             </div>
-          ) : topSeries.length === 0 ? (
+          ) : allSeries.length === 0 ? (
             <div className="p-6 text-center text-muted-foreground text-sm">No data</div>
           ) : (
             <div className="overflow-x-auto">
@@ -544,7 +665,7 @@ export default function DailyCostPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {topSeries.map((s, i) => {
+                  {allSeries.map((s, i) => {
                     const lastRow = s.series[s.series.length - 1];
                     return (
                       <tr key={s.name} className="border-b hover:bg-muted/30 transition-colors">
