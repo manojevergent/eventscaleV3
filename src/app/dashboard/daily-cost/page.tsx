@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import {
   BarChart,
   Bar,
@@ -11,7 +11,6 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  Legend,
   ReferenceLine,
 } from "recharts";
 import {
@@ -107,11 +106,56 @@ function DodTooltip({ active, payload, label }: { active?: boolean; payload?: To
   );
 }
 
+function ChartLegend({
+  series,
+  hidden,
+  onToggle,
+}: {
+  series: Array<{ name: string; color: string }>;
+  hidden: Set<string>;
+  onToggle: (name: string) => void;
+}) {
+  return (
+    <div className="flex flex-wrap gap-x-3 gap-y-1.5 mt-2 px-1">
+      {series.map((s) => {
+        const inactive = hidden.has(s.name);
+        return (
+          <button
+            key={s.name}
+            onClick={() => onToggle(s.name)}
+            className={cn(
+              "flex items-center gap-1.5 text-xs rounded px-1.5 py-0.5 transition-opacity select-none",
+              inactive ? "opacity-35" : "opacity-100",
+              "hover:bg-muted"
+            )}
+            title={inactive ? `Show ${s.name}` : `Hide ${s.name}`}
+          >
+            <span
+              className="h-2.5 w-2.5 rounded-sm flex-shrink-0"
+              style={{ background: s.color }}
+            />
+            <span className={cn("font-mono", inactive && "line-through")}>{s.name}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function DailyCostPage() {
   const [days, setDays] = useState(30);
   const [dimension, setDimension] = useState<"region" | "customer">("region");
   const [data, setData] = useState<DailyCostSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(new Set());
+
+  const toggleSeries = useCallback((name: string) => {
+    setHiddenSeries((prev) => {
+      const next = new Set(prev);
+      next.has(name) ? next.delete(name) : next.add(name);
+      return next;
+    });
+  }, []);
 
   const [dodThreshold, setDodThreshold] = useState("20");
   const [dodSeverity, setDodSeverity] = useState("medium");
@@ -132,6 +176,12 @@ export default function DailyCostPage() {
 
   const dimSeries: DimSeries[] = dimension === "region" ? (data?.byRegion ?? []) : (data?.byCustomer ?? []);
   const topSeries = dimSeries.slice(0, 8);
+
+  // Reset hidden series when dimension or data changes
+  useEffect(() => { setHiddenSeries(new Set()); }, [dimension]);
+
+  const legendItems = topSeries.map((s, i) => ({ name: s.name, color: CHART_COLORS[i % CHART_COLORS.length] }));
+  const visibleSeries = topSeries.filter((s) => !hiddenSeries.has(s.name));
   const fleetDaily = data?.fleetDaily ?? [];
 
   const barChartData = (data?.dates ?? []).map((date) => {
@@ -297,7 +347,8 @@ export default function DailyCostPage() {
             ) : barChartData.length === 0 ? (
               <div className="h-48 flex items-center justify-center text-muted-foreground text-sm">No data</div>
             ) : (
-              <ResponsiveContainer width="100%" height={260}>
+              <>
+              <ResponsiveContainer width="100%" height={240}>
                 <BarChart data={barChartData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
                   <XAxis dataKey="date" tick={{ fontSize: 10 }} tickLine={false} axisLine={false} />
@@ -309,12 +360,23 @@ export default function DailyCostPage() {
                     width={56}
                   />
                   <Tooltip content={<StackedTooltip />} />
-                  <Legend iconSize={8} wrapperStyle={{ fontSize: 10 }} />
-                  {topSeries.map((s, i) => (
-                    <Bar key={s.name} dataKey={s.name} stackId="a" fill={CHART_COLORS[i % CHART_COLORS.length]} radius={i === topSeries.length - 1 ? [2, 2, 0, 0] : [0, 0, 0, 0]} />
-                  ))}
+                  {visibleSeries.map((s, i) => {
+                    const originalIdx = topSeries.findIndex((t) => t.name === s.name);
+                    const isLast = visibleSeries[visibleSeries.length - 1]?.name === s.name;
+                    return (
+                      <Bar
+                        key={s.name}
+                        dataKey={s.name}
+                        stackId="a"
+                        fill={CHART_COLORS[originalIdx % CHART_COLORS.length]}
+                        radius={isLast ? [2, 2, 0, 0] : [0, 0, 0, 0]}
+                      />
+                    );
+                  })}
                 </BarChart>
               </ResponsiveContainer>
+              <ChartLegend series={legendItems} hidden={hiddenSeries} onToggle={toggleSeries} />
+              </>
             )}
           </CardContent>
         </Card>
