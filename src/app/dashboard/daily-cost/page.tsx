@@ -591,7 +591,7 @@ export default function DailyCostPage() {
                 <div>
                   <p className="text-xs font-medium text-muted-foreground mb-2">Hourly Cost Breakdown</p>
                   <ResponsiveContainer width="100%" height={180}>
-                    <LineChart data={drilldownData.hourly} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                    <LineChart data={drilldownData.hourly ?? []} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
                       <XAxis dataKey="hour" tick={{ fontSize: 9 }} tickLine={false} axisLine={false} />
                       <YAxis tick={{ fontSize: 9 }} tickLine={false} axisLine={false} tickFormatter={(v) => fmtCurrencyCompact(v)} width={50} />
@@ -616,7 +616,7 @@ export default function DailyCostPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {drilldownData.topAssets.map((a, i) => (
+                        {(drilldownData.topAssets ?? []).map((a, i) => (
                           <tr key={i} className="border-b hover:bg-muted/30">
                             <td className="py-1 font-mono truncate max-w-[140px]">{a.name || a.service}</td>
                             <td className="py-1 text-muted-foreground">{a.service}</td>
