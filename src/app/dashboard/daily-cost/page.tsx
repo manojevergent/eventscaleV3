@@ -540,16 +540,42 @@ export default function DailyCostPage() {
                 <div>
                   <p className="text-xs font-medium text-muted-foreground mb-2">Hourly Cost Breakdown</p>
                   <ResponsiveContainer width="100%" height={200}>
-                    <LineChart data={drilldownData.hourly ?? []} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                      <XAxis dataKey="hour" tick={{ fontSize: 9 }} tickLine={false} axisLine={false} />
-                      <YAxis tick={{ fontSize: 9 }} tickLine={false} axisLine={false} tickFormatter={(v) => fmtCurrencyCompact(v)} width={50} />
-                      <Tooltip formatter={(v: number) => [fmtCurrency(v), "Cost"]} />
-                      {drilldownData.avgBaseline > 0 && (
-                        <ReferenceLine y={drilldownData.avgBaseline / 24} stroke="hsl(var(--muted-foreground))" strokeDasharray="4 2" label={{ value: "Avg/hr", position: "insideTopRight", fontSize: 9, fill: "hsl(var(--muted-foreground))" }} />
-                      )}
-                      <Line type="monotone" dataKey="cost" stroke={CHART_COLORS[0]} strokeWidth={2} dot={false} activeDot={{ r: 3 }} />
-                    </LineChart>
+                    {(() => {
+                      const hourly = drilldownData.hourly ?? [];
+                      const avgHr = drilldownData.avgBaseline > 0 ? drilldownData.avgBaseline / 24 : 0;
+                      // Find first hour that exceeds avg (spike start), and peak hour
+                      const spikeStart = hourly.find(h => h.cost > avgHr);
+                      const peakHour = hourly.reduce((best, h) => h.cost > (best?.cost ?? 0) ? h : best, hourly[0]);
+                      return (
+                        <LineChart data={hourly} margin={{ top: 16, right: 8, left: 0, bottom: 0 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                          <XAxis dataKey="hour" tick={{ fontSize: 9 }} tickLine={false} axisLine={false} />
+                          <YAxis tick={{ fontSize: 9 }} tickLine={false} axisLine={false} tickFormatter={(v) => fmtCurrencyCompact(v)} width={50} />
+                          <Tooltip formatter={(v: number) => [fmtCurrency(v), "Cost"]} />
+                          {avgHr > 0 && (
+                            <ReferenceLine y={avgHr} stroke="hsl(var(--muted-foreground))" strokeDasharray="4 2" label={{ value: "Avg/hr", position: "insideTopRight", fontSize: 9, fill: "hsl(var(--muted-foreground))" }} />
+                          )}
+                          {spikeStart && spikeStart.hour !== peakHour?.hour && (
+                            <ReferenceLine x={spikeStart.hour} stroke="#f59e0b" strokeDasharray="3 2" strokeWidth={1.5}
+                              label={{ value: "▲ spike start", position: "insideTopLeft", fontSize: 8, fill: "#f59e0b" }} />
+                          )}
+                          {peakHour && (
+                            <ReferenceLine x={peakHour.hour} stroke="#ef4444" strokeWidth={1.5}
+                              label={{ value: `⬆ peak ${fmtCurrencyCompact(peakHour.cost)}`, position: "insideTopRight", fontSize: 8, fill: "#ef4444" }} />
+                          )}
+                          <Line type="monotone" dataKey="cost" stroke={CHART_COLORS[0]} strokeWidth={2}
+                            dot={(props) => {
+                              const { cx, cy, payload } = props as { cx: number; cy: number; payload: { hour: string; cost: number } };
+                              if (payload.hour === peakHour?.hour) {
+                                return <circle key={payload.hour} cx={cx} cy={cy} r={5} fill="#ef4444" stroke="#fff" strokeWidth={1.5} />;
+                              }
+                              return <g key={payload.hour} />;
+                            }}
+                            activeDot={{ r: 4 }}
+                          />
+                        </LineChart>
+                      );
+                    })()}
                   </ResponsiveContainer>
                 </div>
                 <div>
