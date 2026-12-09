@@ -133,8 +133,26 @@ if ! command -v redis-server &>/dev/null; then
   apt-get install -y -qq redis-server > /dev/null
 fi
 
-# Configure Redis: localhost-only + password
+# Find or create Redis config
 REDIS_CONF="/etc/redis/redis.conf"
+if [[ ! -f "$REDIS_CONF" ]]; then
+  # Try alternate location
+  if [[ -f "/etc/redis/default.conf" ]]; then
+    REDIS_CONF="/etc/redis/default.conf"
+  else
+    # Create minimal config if neither exists
+    mkdir -p /etc/redis
+    cat > "$REDIS_CONF" <<'EOF'
+port 6379
+bind 127.0.0.1
+timeout 0
+tcp-backlog 511
+daemonize no
+EOF
+  fi
+fi
+
+# Configure Redis: localhost-only + password
 sed -i 's/^bind .*/bind 127.0.0.1/' "$REDIS_CONF"
 # Set/replace requirepass
 if grep -q '^requirepass ' "$REDIS_CONF"; then
@@ -150,7 +168,7 @@ sleep 2  # Wait for Redis to fully start with new config
 # Test Redis connectivity
 if ! redis-cli -a "$REDIS_PASSWORD" ping 2>/dev/null | grep -q PONG; then
   log "ERROR: Redis test failed. Checking config..."
-  tail -5 "$REDIS_CONF" | grep requirepass
+  tail -5 "$REDIS_CONF" | grep -i requirepass || echo "(no requirepass found)"
   die "Redis not responding to auth. Check $REDIS_CONF"
 fi
 log "✓ Redis ready with password auth"
