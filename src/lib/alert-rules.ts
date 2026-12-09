@@ -38,6 +38,8 @@ export interface AlertEvent {
 export const METRIC_LABEL: Record<string, string> = {
   "cost.budget": "Budget utilization",
   "cost.daily": "Daily spend",
+  "cost.daily.dod": "Daily cost day-over-day",
+  "cost.daily.wow": "Daily cost week-over-week",
   "cost.anomaly": "Cost anomaly",
   "latency.p95": "Latency p95",
   "error.rate": "Error rate",
@@ -47,6 +49,8 @@ export const METRIC_LABEL: Record<string, string> = {
 export const RULE_METRICS: Array<{ id: string; label: string; unit: string; defaultThreshold: number }> = [
   { id: "cost.budget", label: "Budget utilization", unit: "% of budget", defaultThreshold: 90 },
   { id: "cost.daily", label: "Daily spend", unit: "% above 30-day baseline", defaultThreshold: 30 },
+  { id: "cost.daily.dod", label: "Daily cost (day-over-day)", unit: "% vs yesterday", defaultThreshold: 20 },
+  { id: "cost.daily.wow", label: "Daily cost (week-over-week)", unit: "% vs 7-day avg", defaultThreshold: 25 },
   { id: "cost.anomaly", label: "Cost anomaly", unit: "anomalies in window", defaultThreshold: 1 },
   { id: "latency.p95", label: "Latency p95", unit: "ms", defaultThreshold: 500 },
   { id: "error.rate", label: "Error rate", unit: "% of calls", defaultThreshold: 2 },

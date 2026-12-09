@@ -1,0 +1,526 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  BarChart,
+  Bar,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+  Legend,
+  ReferenceLine,
+} from "recharts";
+import {
+  TrendingUp,
+  TrendingDown,
+  AlertTriangle,
+  BarChart3,
+  Calendar,
+  Bell,
+} from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SetTitle } from "@/components/set-title";
+import { LoadingChart } from "@/components/charts";
+import { CHART_COLORS } from "@/components/charts";
+import { fmtCurrency, fmtCurrencyCompact } from "@/lib/format";
+import { toast } from "sonner";
+import { cn } from "@/lib/utils";
+import type { DailyCostSummary, DimSeries } from "@/lib/daily-cost-summary";
+
+const DAY_OPTS = [7, 30, 60, 90];
+
+function deltaBadge(pct: number | null) {
+  if (pct === null) return <span className="text-muted-foreground text-xs">—</span>;
+  const cls =
+    pct > 15
+      ? "text-destructive"
+      : pct > 5
+      ? "text-amber-600"
+      : pct <= 0
+      ? "text-emerald-600"
+      : "text-foreground";
+  return (
+    <span className={cn("text-xs font-semibold tabular-nums", cls)}>
+      {pct > 0 ? "+" : ""}
+      {pct.toFixed(1)}%
+    </span>
+  );
+}
+
+interface TooltipPayloadEntry {
+  dataKey?: string | number;
+  value?: number;
+  color?: string;
+}
+
+function StackedTooltip({
+  active,
+  payload,
+  label,
+}: {
+  active?: boolean;
+  payload?: TooltipPayloadEntry[];
+  label?: string;
+}) {
+  if (!active || !payload?.length) return null;
+  const total = payload.reduce((s, p) => s + (Number(p.value) || 0), 0);
+  return (
+    <div className="rounded-lg border bg-background/95 p-3 shadow-xl backdrop-blur text-xs space-y-1 min-w-[180px]">
+      <p className="font-semibold border-b pb-1 font-mono">{label}</p>
+      <div className="flex justify-between font-bold">
+        <span>Total</span>
+        <span>{fmtCurrency(total)}</span>
+      </div>
+      {[...payload].reverse().map((p, i) => (
+        <div key={i} className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1">
+            <span className="h-2 w-2 rounded-sm flex-shrink-0" style={{ background: p.color }} />
+            <span className="text-muted-foreground truncate max-w-[100px]">{p.dataKey}</span>
+          </span>
+          <span className="tabular-nums font-medium">{fmtCurrencyCompact(Number(p.value) || 0)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function DodTooltip({ active, payload, label }: { active?: boolean; payload?: TooltipPayloadEntry[]; label?: string }) {
+  if (!active || !payload?.length) return null;
+  const val = Number(payload[0]?.value) || 0;
+  return (
+    <div className="rounded-lg border bg-background/95 px-3 py-2 shadow-xl backdrop-blur text-xs">
+      <p className="font-mono font-semibold">{label}</p>
+      <p className={cn("font-bold mt-0.5", val > 0 ? "text-destructive" : "text-emerald-600")}>
+        DoD: {val > 0 ? "+" : ""}
+        {val.toFixed(1)}%
+      </p>
+    </div>
+  );
+}
+
+export default function DailyCostPage() {
+  const [days, setDays] = useState(30);
+  const [dimension, setDimension] = useState<"region" | "customer">("region");
+  const [data, setData] = useState<DailyCostSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const [dodThreshold, setDodThreshold] = useState("20");
+  const [dodSeverity, setDodSeverity] = useState("medium");
+  const [wowThreshold, setWowThreshold] = useState("25");
+  const [wowSeverity, setWowSeverity] = useState("medium");
+  const [alertSaving, setAlertSaving] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLoading(true);
+    fetch(`/api/cost/daily-avg?days=${days}`)
+      .then((r) => r.json())
+      .then((d) => {
+        setData(d);
+        setLoading(false);
+      })
+      .catch(() => setLoading(false));
+  }, [days]);
+
+  const dimSeries: DimSeries[] = dimension === "region" ? (data?.byRegion ?? []) : (data?.byCustomer ?? []);
+  const topSeries = dimSeries.slice(0, 8);
+  const fleetDaily = data?.fleetDaily ?? [];
+
+  const barChartData = (data?.dates ?? []).map((date) => {
+    const point: Record<string, string | number> = { date: date.slice(5) };
+    for (const s of topSeries) {
+      const row = s.series.find((r) => r.date === date);
+      point[s.name] = row?.total ?? 0;
+    }
+    return point;
+  });
+
+  const dodChartData = fleetDaily
+    .filter((r) => r.dodPct !== null)
+    .map((r) => ({ date: r.date.slice(5), dod: r.dodPct }));
+
+  const lastFleet = fleetDaily[fleetDaily.length - 1];
+  const todayTotal = lastFleet?.total ?? 0;
+  const fleetDodPct = lastFleet?.dodPct ?? null;
+  const fleetWowPct = lastFleet?.wowPct ?? null;
+  const avgDaily =
+    fleetDaily.length > 0
+      ? fleetDaily.reduce((s, r) => s + r.total, 0) / fleetDaily.length
+      : 0;
+
+  async function createAlert(metric: string, threshold: string, severity: string) {
+    const t = Number(threshold);
+    if (!t || t <= 0) {
+      toast.error("Enter a valid threshold > 0");
+      return;
+    }
+    setAlertSaving(metric);
+    try {
+      const name =
+        metric === "cost.daily.dod"
+          ? `Daily cost day-over-day > ${t}%`
+          : `Daily cost week-over-week > ${t}%`;
+      const res = await fetch("/api/alert-rules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, metric, operator: "gt", threshold: t, severity }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      toast.success("Alert rule created — view in Alerts");
+    } catch (err) {
+      toast.error("Failed to create alert: " + String(err));
+    } finally {
+      setAlertSaving(null);
+    }
+  }
+
+  return (
+    <div className="p-6 space-y-6 max-w-7xl mx-auto">
+      <SetTitle title="Daily Average Cost" />
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <BarChart3 className="h-5 w-5 text-primary" />
+          <h1 className="text-xl font-semibold">Daily Average Cost</h1>
+        </div>
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1 border rounded-md p-1">
+            {DAY_OPTS.map((d) => (
+              <button
+                key={d}
+                onClick={() => setDays(d)}
+                className={cn(
+                  "px-3 py-1 text-xs rounded transition-colors",
+                  days === d ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"
+                )}
+              >
+                {d}d
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1 border rounded-md p-1">
+            {(["region", "customer"] as const).map((d) => (
+              <button
+                key={d}
+                onClick={() => setDimension(d)}
+                className={cn(
+                  "px-3 py-1 text-xs rounded capitalize transition-colors",
+                  dimension === d ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"
+                )}
+              >
+                {d}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        {[
+          {
+            label: "Today's Fleet Spend",
+            value: fmtCurrency(todayTotal),
+            icon: <Calendar className="h-4 w-4 text-muted-foreground" />,
+          },
+          {
+            label: "Day-over-Day",
+            value: fleetDodPct !== null ? (fleetDodPct > 0 ? "+" : "") + fleetDodPct.toFixed(1) + "%" : "—",
+            icon:
+              fleetDodPct !== null && fleetDodPct > 0 ? (
+                <TrendingUp className="h-4 w-4 text-destructive" />
+              ) : (
+                <TrendingDown className="h-4 w-4 text-emerald-600" />
+              ),
+            cls:
+              fleetDodPct !== null
+                ? fleetDodPct > 15
+                  ? "text-destructive"
+                  : fleetDodPct <= 0
+                  ? "text-emerald-600"
+                  : "text-amber-600"
+                : "",
+          },
+          {
+            label: "Week-over-Week",
+            value: fleetWowPct !== null ? (fleetWowPct > 0 ? "+" : "") + fleetWowPct.toFixed(1) + "%" : "—",
+            icon:
+              fleetWowPct !== null && fleetWowPct > 0 ? (
+                <TrendingUp className="h-4 w-4 text-destructive" />
+              ) : (
+                <TrendingDown className="h-4 w-4 text-emerald-600" />
+              ),
+            cls:
+              fleetWowPct !== null
+                ? fleetWowPct > 15
+                  ? "text-destructive"
+                  : fleetWowPct <= 0
+                  ? "text-emerald-600"
+                  : "text-amber-600"
+                : "",
+          },
+          {
+            label: `Avg Daily (${days}d)`,
+            value: fmtCurrency(avgDaily),
+            icon: <BarChart3 className="h-4 w-4 text-muted-foreground" />,
+          },
+        ].map((card, i) => (
+          <Card key={i}>
+            <CardContent className="p-4">
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-xs text-muted-foreground">{card.label}</span>
+                {card.icon}
+              </div>
+              <p className={cn("text-xl font-bold tabular-nums", card.cls)}>{card.value}</p>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-medium">
+              Daily Cost by {dimension === "region" ? "Region" : "Customer"}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {loading ? (
+              <LoadingChart />
+            ) : barChartData.length === 0 ? (
+              <div className="h-48 flex items-center justify-center text-muted-foreground text-sm">No data</div>
+            ) : (
+              <ResponsiveContainer width="100%" height={260}>
+                <BarChart data={barChartData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                  <XAxis dataKey="date" tick={{ fontSize: 10 }} tickLine={false} axisLine={false} />
+                  <YAxis
+                    tick={{ fontSize: 10 }}
+                    tickLine={false}
+                    axisLine={false}
+                    tickFormatter={(v) => fmtCurrencyCompact(v)}
+                    width={56}
+                  />
+                  <Tooltip content={<StackedTooltip />} />
+                  <Legend iconSize={8} wrapperStyle={{ fontSize: 10 }} />
+                  {topSeries.map((s, i) => (
+                    <Bar key={s.name} dataKey={s.name} stackId="a" fill={CHART_COLORS[i % CHART_COLORS.length]} radius={i === topSeries.length - 1 ? [2, 2, 0, 0] : [0, 0, 0, 0]} />
+                  ))}
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-medium">Day-over-Day % Change (Fleet Total)</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {loading ? (
+              <LoadingChart />
+            ) : dodChartData.length === 0 ? (
+              <div className="h-48 flex items-center justify-center text-muted-foreground text-sm">No data</div>
+            ) : (
+              <ResponsiveContainer width="100%" height={260}>
+                <LineChart data={dodChartData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                  <XAxis dataKey="date" tick={{ fontSize: 10 }} tickLine={false} axisLine={false} />
+                  <YAxis
+                    tick={{ fontSize: 10 }}
+                    tickLine={false}
+                    axisLine={false}
+                    tickFormatter={(v) => v + "%"}
+                    width={44}
+                  />
+                  <Tooltip content={<DodTooltip />} />
+                  <ReferenceLine y={0} stroke="hsl(var(--muted-foreground))" strokeDasharray="4 2" strokeWidth={1} />
+                  <Line
+                    type="monotone"
+                    dataKey="dod"
+                    stroke={CHART_COLORS[0]}
+                    strokeWidth={2}
+                    dot={false}
+                    activeDot={{ r: 4 }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm font-medium capitalize">
+            {dimension === "region" ? "Region" : "Customer"} Breakdown
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          {loading ? (
+            <div className="p-4">
+              <LoadingChart />
+            </div>
+          ) : topSeries.length === 0 ? (
+            <div className="p-6 text-center text-muted-foreground text-sm">No data</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b bg-muted/40">
+                    <th className="text-left px-4 py-2 font-medium text-muted-foreground capitalize">
+                      {dimension}
+                    </th>
+                    <th className="text-right px-4 py-2 font-medium text-muted-foreground">Avg Daily</th>
+                    <th className="text-right px-4 py-2 font-medium text-muted-foreground">Last Day</th>
+                    <th className="text-right px-4 py-2 font-medium text-muted-foreground">DoD %</th>
+                    <th className="text-right px-4 py-2 font-medium text-muted-foreground">WoW %</th>
+                    <th className="text-right px-4 py-2 font-medium text-muted-foreground">Total ({days}d)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {topSeries.map((s, i) => {
+                    const lastRow = s.series[s.series.length - 1];
+                    return (
+                      <tr key={s.name} className="border-b hover:bg-muted/30 transition-colors">
+                        <td className="px-4 py-2">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="h-2.5 w-2.5 rounded-sm flex-shrink-0"
+                              style={{ background: CHART_COLORS[i % CHART_COLORS.length] }}
+                            />
+                            <span className="font-medium truncate max-w-[180px]">{s.name}</span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-2 text-right tabular-nums">{fmtCurrency(s.avgDaily)}</td>
+                        <td className="px-4 py-2 text-right tabular-nums">{fmtCurrency(lastRow?.total ?? 0)}</td>
+                        <td className="px-4 py-2 text-right">{deltaBadge(s.dodPct)}</td>
+                        <td className="px-4 py-2 text-right">{deltaBadge(s.wowPct)}</td>
+                        <td className="px-4 py-2 text-right tabular-nums text-muted-foreground">
+                          {fmtCurrency(s.totalSpend)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="pb-2">
+          <div className="flex items-center gap-2">
+            <Bell className="h-4 w-4 text-primary" />
+            <CardTitle className="text-sm font-medium">Configure Cost Spike Alerts</CardTitle>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="border rounded-lg p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-amber-500" />
+                <span className="text-sm font-medium">Day-over-Day Alert</span>
+                <Badge variant="outline" className="text-xs">cost.daily.dod</Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Fire when today&apos;s fleet spend increases by more than X% compared to yesterday.
+              </p>
+              <div className="flex items-end gap-2">
+                <div className="space-y-1 flex-1">
+                  <Label className="text-xs">Threshold (%)</Label>
+                  <Input
+                    type="number"
+                    min="1"
+                    max="500"
+                    value={dodThreshold}
+                    onChange={(e) => setDodThreshold(e.target.value)}
+                    className="h-8 text-sm"
+                    placeholder="20"
+                  />
+                </div>
+                <div className="space-y-1 w-32">
+                  <Label className="text-xs">Severity</Label>
+                  <Select value={dodSeverity} onValueChange={setDodSeverity}>
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="low">Low</SelectItem>
+                      <SelectItem value="medium">Medium</SelectItem>
+                      <SelectItem value="high">High</SelectItem>
+                      <SelectItem value="critical">Critical</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Button
+                  size="sm"
+                  className="h-8 whitespace-nowrap"
+                  disabled={alertSaving === "cost.daily.dod"}
+                  onClick={() => createAlert("cost.daily.dod", dodThreshold, dodSeverity)}
+                >
+                  {alertSaving === "cost.daily.dod" ? "Saving…" : "Create Rule"}
+                </Button>
+              </div>
+            </div>
+
+            <div className="border rounded-lg p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-amber-500" />
+                <span className="text-sm font-medium">Week-over-Week Alert</span>
+                <Badge variant="outline" className="text-xs">cost.daily.wow</Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Fire when today&apos;s fleet spend exceeds the 7-day rolling average by more than X%.
+              </p>
+              <div className="flex items-end gap-2">
+                <div className="space-y-1 flex-1">
+                  <Label className="text-xs">Threshold (%)</Label>
+                  <Input
+                    type="number"
+                    min="1"
+                    max="500"
+                    value={wowThreshold}
+                    onChange={(e) => setWowThreshold(e.target.value)}
+                    className="h-8 text-sm"
+                    placeholder="25"
+                  />
+                </div>
+                <div className="space-y-1 w-32">
+                  <Label className="text-xs">Severity</Label>
+                  <Select value={wowSeverity} onValueChange={setWowSeverity}>
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="low">Low</SelectItem>
+                      <SelectItem value="medium">Medium</SelectItem>
+                      <SelectItem value="high">High</SelectItem>
+                      <SelectItem value="critical">Critical</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Button
+                  size="sm"
+                  className="h-8 whitespace-nowrap"
+                  disabled={alertSaving === "cost.daily.wow"}
+                  onClick={() => createAlert("cost.daily.wow", wowThreshold, wowSeverity)}
+                >
+                  {alertSaving === "cost.daily.wow" ? "Saving…" : "Create Rule"}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

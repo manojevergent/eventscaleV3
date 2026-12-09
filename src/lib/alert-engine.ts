@@ -11,6 +11,7 @@ import { decryptConfig } from "@/lib/crypto";
 import { readSmtpConfigFromStore, sendEmail, type SmtpConfig } from "@/lib/email";
 import { listRules, type AlertRule } from "@/lib/alert-rules";
 import { isSsrfSafeUrl } from "@/lib/ssrf";
+import { getFleetDodPct, getFleetWowPct } from "@/lib/daily-cost-summary";
 
 export interface AlertEvaluationResult {
   evaluated: number;
@@ -52,6 +53,8 @@ export async function ensureAlertTables(): Promise<void> {
 const EVALUATORS: Record<string, (rule: AlertRule) => Promise<EvalResult>> = {
   "cost.budget": evaluateCostBudget,
   "cost.daily": evaluateCostDaily,
+  "cost.daily.dod": evaluateCostDailyDod,
+  "cost.daily.wow": evaluateCostDailyWow,
   "cost.anomaly": evaluateCostAnomaly,
   "latency.p95": evaluateLatencyP95,
   "error.rate": evaluateErrorRate,
@@ -173,6 +176,26 @@ async function evaluateWindowed(table: string, tsCol: string, windowMin: number,
   if (latest <= 0) return rows[0] || {};
   const rows2 = await query<Record<string, unknown>>(`SELECT ${selectSql} FROM ${table} WHERE ${tsCol} >= fromUnixTimestamp(${latest}) - INTERVAL ${w} MINUTE`);
   return rows2[0] || {};
+}
+
+async function evaluateCostDailyDod(_rule: AlertRule): Promise<EvalResult> {
+  const pct = await getFleetDodPct();
+  return {
+    value: round1(pct),
+    formatted: (pct >= 0 ? "+" : "") + round1(pct) + "%",
+    source: "real",
+    detail: `Daily cost changed ${round1(pct)}% day-over-day`,
+  };
+}
+
+async function evaluateCostDailyWow(_rule: AlertRule): Promise<EvalResult> {
+  const pct = await getFleetWowPct();
+  return {
+    value: round1(pct),
+    formatted: (pct >= 0 ? "+" : "") + round1(pct) + "%",
+    source: "real",
+    detail: `Daily cost changed ${round1(pct)}% vs 7-day average`,
+  };
 }
 
 // No real disk-utilization ledger exists, so this evaluator reports no data

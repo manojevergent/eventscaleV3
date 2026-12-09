@@ -30,6 +30,7 @@ import {
   Bell,
   Percent,
   Users,
+  BarChart3,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -40,6 +41,7 @@ const sections = [
       { name: "Overview", href: "/dashboard/overview", icon: LayoutDashboard },
       { name: "Cost & Spend", href: "/dashboard/cost", icon: DollarSign },
       { name: "Cost Intelligence", href: "/dashboard/cost-insights", icon: Radar },
+      { name: "Daily Cost", href: "/dashboard/daily-cost", icon: BarChart3 },
       { name: "Management Report", href: "/dashboard/management-report", icon: FileText },
       { name: "Trends", href: "/dashboard/trends", icon: ChartSpline },
       { name: "Unit Economics", href: "/dashboard/unit-economics", icon: LineChart },
