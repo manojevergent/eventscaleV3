@@ -85,13 +85,17 @@ export function parseIcs(raw: string): Array<Omit<PlannedEvent, "status">> {
       const line = block.split("\n").find((l) => l.startsWith(name + ":")) || "";
       return line.slice(name.length + 1).trim();
     };
-    const uid = field("UID") || "cal_" + Math.random().toString(36).slice(2, 10);
     const summary = field("SUMMARY");
+    // Skip private/blocked Google Calendar placeholders
+    if (!summary || summary === "Busy" || summary === "busy") continue;
     const description = field("DESCRIPTION");
     const location = field("LOCATION");
     const dtstart = parseIcsDate(field("DTSTART"));
     const dtend = parseIcsDate(field("DTEND"));
-    if (!summary || !dtstart) continue;
+    if (!dtstart) continue;
+    // Stable UID fallback: hash from content so re-imports don't create duplicates
+    const rawUid = field("UID") || `${summary}|${dtstart}|${dtend}`;
+    const uid = rawUid;
 
     const parsed = parseDescription(description + " " + summary);
     const parsedTraffic = parsed.expectedTraffic;
