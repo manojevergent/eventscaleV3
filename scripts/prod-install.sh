@@ -231,10 +231,11 @@ fi
 chmod 600 "$APP_DIR/.env.local"
 
 step "7b/9  Build application"
-chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 cd "$APP_DIR"
-sudo -u "$APP_USER" npm ci --prefer-offline
-sudo -u "$APP_USER" npm run build
+# Run as root — system user 'eventscale' has no home dir so npm can't cache
+npm ci
+npm run build
+chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 
 step "8/9  Systemd services"
 
