@@ -81,7 +81,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const raw = String(body.raw || "");
+    let raw = String(body.raw || "").trim();
+    // If a URL was pasted instead of raw ICS content, fetch it server-side
+    if (raw.startsWith("http://") || raw.startsWith("https://")) {
+      const res = await fetch(raw);
+      if (!res.ok) {
+        return NextResponse.json({ error: `Failed to fetch ICS URL: ${res.status} ${res.statusText}` }, { status: 400 });
+      }
+      raw = await res.text();
+    }
     const count = await importIcs(raw);
     if (count === 0) {
       return NextResponse.json({ error: "No VEVENT blocks parsed from the .ics payload." }, { status: 400 });
