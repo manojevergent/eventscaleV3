@@ -100,7 +100,7 @@ export async function getRegionLevelDrilldown(
   days = 30,
   from?: string,
   to?: string,
-  granularity: "hourly" | "daily" = "auto"
+  granularity: "hourly" | "daily" | "auto" = "auto"
 ): Promise<RegionDrilldownPayload> {
   const dateClause = from && to
     ? `timestamp >= '${esc(from)}' AND timestamp <= '${esc(to)}'`

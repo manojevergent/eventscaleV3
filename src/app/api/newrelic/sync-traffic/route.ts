@@ -23,7 +23,7 @@ export async function POST(request: NextRequest) {
       detail: `Synced ${result.rowsWritten} traffic rows (${result.customersWritten} customers) for the last ${hours}h`,
       ip: request.headers.get("x-forwarded-for") || "",
     });
-    return NextResponse.json({ ok: result.ok, ...result });
+    return NextResponse.json(result);
   } catch (err) {
     console.error("[api/newrelic/sync-traffic] failed:", err);
     return NextResponse.json({ ok: false, error: String(err), rowsWritten: 0, customersWritten: 0, ignoredRows: 0, windowHours: 0 }, { status: 500 });

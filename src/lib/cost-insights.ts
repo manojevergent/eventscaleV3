@@ -348,7 +348,7 @@ export async function costInsights(days = 30, from?: string, to?: string): Promi
     safePromise(() => listBudgets(), [] as any[]),
     safePromise(
       () => buildCostDashboard({ days, from, to, granularity: "daily", groupBy: "service", forecast: false }),
-      { meta: { generatedAt: "", granularity: "daily", metric: "unblended", days, groupBy: "service", currency: "USD" }, total: 0, previousTotal: 0, changePct: 0, dailyAverage: 0, forecastNext30: 0, accounts: [], series: [], groups: [], anomalies: [] }
+      { meta: { generatedAt: "", granularity: "daily", metric: "unblended", days, groupBy: "service", currency: "USD", dataAsOf: null }, total: 0, previousTotal: 0, changePct: 0, dailyAverage: 0, forecastNext30: 0, accounts: [], series: [], groups: [], anomalies: [] }
     ),
   ]);
 

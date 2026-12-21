@@ -15,6 +15,7 @@ export interface EventItem {
   durationMin?: number | null;
   impact: string;
   description?: string;
+  expectedTraffic?: number;
 }
 
 const regions = ["us-east-1", "eu-west-1", "ap-south-1"];
@@ -114,6 +115,7 @@ export async function listRealEvents(limit = 100): Promise<EventItem[]> {
         durationMin: Math.max(1, Math.round((end - start) / 60000)),
         impact: "capacity",
         description: r.description || "",
+        expectedTraffic: Number(r.expected_traffic) || 0,
       });
     }
     return out;
