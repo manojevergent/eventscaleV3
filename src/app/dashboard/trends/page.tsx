@@ -184,6 +184,13 @@ export default function TrendsPage() {
                 </tr>
               </thead>
               <tbody>
+                {data && (data.traffic || []).length === 0 ? (
+                  <tr>
+                    <td colSpan={3} className="px-4 py-8 text-center text-sm text-muted-foreground">
+                      No API traffic data yet. Connect New Relic under Settings and sync traffic.
+                    </td>
+                  </tr>
+                ) : null}
                 {(data?.traffic || []).map((t) => (
                   <tr key={t.customer} className="border-b">
                     <td className="px-4 py-2 font-medium">{t.customer}</td>

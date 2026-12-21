@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { buildCostDashboard } from "@/lib/cost-engine";
-import { getCustomerDetail } from "@/lib/customers";
 
 export async function GET(request: NextRequest) {
   try {
@@ -101,21 +100,13 @@ async function customerTraffic() {
       format: "JSONEachRow",
     });
     const data = (await result.json()) as Array<{ customer_name: string; avg_cpm: string; avg_dur: string }>;
-    if (data.length > 0) {
-      return data.map((r) => ({
-        customer: r.customer_name,
-        callsPerMin: Math.round(Number(r.avg_cpm)),
-        latencyMs: Math.round(Number(r.avg_dur) * 100) / 100,
-      }));
-    }
-  } catch {
-    /* fall back */
+    return data.map((r) => ({
+      customer: r.customer_name,
+      callsPerMin: Math.round(Number(r.avg_cpm)),
+      latencyMs: Math.round(Number(r.avg_dur) * 100) / 100,
+    }));
+  } catch (err) {
+    console.error("[trends] customer traffic query failed:", err);
+    return [];
   }
-  const names = ["Acme Corp", "Globex", "Initech", "Umbrella", "Wayne Enterprises"];
-  const details = await Promise.all(names.map((n) => getCustomerDetail(n)));
-  return names.map((n, i) => ({
-    customer: n,
-    callsPerMin: details[i].stats.callsPerMin,
-    latencyMs: details[i].stats.avgLatencyMs,
-  }));
 }
