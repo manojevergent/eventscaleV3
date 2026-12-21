@@ -1,10 +1,12 @@
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 
 /** Read the short Git commit at build time so the sidebar can show it. */
 function buildCommit() {
   if (process.env.NEXT_PUBLIC_COMMIT_SHA) return process.env.NEXT_PUBLIC_COMMIT_SHA.trim();
   try {
-    return execSync("git rev-parse --short=7 HEAD", {
+    // `safe.directory=*` ensures builds run as root (while the repo is owned
+    // by the eventscale user) can still read the checked-out commit.
+    return execFileSync("git", ["-c", "safe.directory=*", "rev-parse", "--short=7", "HEAD"], {
       cwd: process.cwd(),
       stdio: ["ignore", "pipe", "ignore"],
     })
