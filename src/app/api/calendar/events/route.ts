@@ -10,6 +10,7 @@ import {
   setEventDedupeOf,
   assignEventCustomers,
   rematchAllEvents,
+  clearPlannedEvents,
 } from "@/lib/calendar";
 import { parseCustomerName, nameParserExamples } from "@/lib/name-parser";
 import { disconnectCalendarOauth, getCalendarOauthStatus } from "@/lib/calendar-oauth";
@@ -82,6 +83,23 @@ export async function POST(request: NextRequest) {
     if (body.mode === "disconnect") {
       await disconnectCalendarOauth();
       return NextResponse.json({ ok: true, detail: "Google Calendar disconnected." });
+    }
+
+    if (body.mode === "clear") {
+      const deleted = await clearPlannedEvents();
+      await auditLog({
+        actor: guard.name || guard.role,
+        role: guard.role,
+        action: "calendar.events.clear",
+        resource: "/api/calendar/events",
+        detail: `cleared ${deleted} calendar event(s)`,
+        ip: request.headers.get("x-forwarded-for") || "",
+      });
+      return NextResponse.json({
+        ok: true,
+        deleted,
+        detail: `Removed ${deleted} calendar event(s). Re-sync from Google Calendar to refresh.`,
+      });
     }
 
     if (body.mode === "google") {

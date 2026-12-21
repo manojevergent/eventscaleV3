@@ -5,7 +5,7 @@ import Link from "next/link";
 import {
   CalendarRange, CalendarDays, Clock3, Zap, RefreshCw, ChevronRight, ChevronDown,
   Wand2, Bookmark, Columns3, Keyboard, Upload, FileSpreadsheet, Table2, AlertTriangle,
-  Layers, Server, Info,
+  Layers, Server, Info, X,
 } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DateTimeRangePicker } from "@/components/date-time-range-picker";
@@ -313,6 +313,26 @@ export default function PlannedEventsPage() {
       loadEvents();
     } catch (e: unknown) {
       toast.error("Disconnect failed", { description: e instanceof Error ? e.message : "Unknown error" });
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  async function clearCalendarEvents() {
+    if (!window.confirm("Delete all synced calendar events? You can re-sync from Google Calendar afterward.")) return;
+    setConnecting(true);
+    try {
+      const res = await fetch("/api/calendar/events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "clear" }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.detail || json.error || "Clear failed");
+      toast.success("Calendar events cleared", { description: json.detail });
+      loadEvents();
+    } catch (e: unknown) {
+      toast.error("Clear calendar failed", { description: e instanceof Error ? e.message : "Unknown error" });
     } finally {
       setConnecting(false);
     }
@@ -1239,6 +1259,11 @@ export default function PlannedEventsPage() {
           ) : (
             <Button variant="outline" size="sm" onClick={() => setCalendarDialogOpen(true)} className="gap-2">
               <CalendarRange className="h-4 w-4 text-primary" /> Connect Google Calendar
+            </Button>
+          )}
+          {events.length > 0 && (
+            <Button variant="outline" size="sm" onClick={clearCalendarEvents} disabled={loading || connecting} className="gap-2 text-red-600">
+              <X className="h-4 w-4" /> Clear Events
             </Button>
           )}
           <Button variant="outline" size="sm" onClick={() => (oauth?.connected ? syncGoogle() : loadEvents())} disabled={loading || connecting} className="gap-2">

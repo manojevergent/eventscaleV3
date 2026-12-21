@@ -56,6 +56,24 @@ interface CalendarRow {
   raw_ics: string | null;
 }
 
+// Shared busy/private placeholder filter for Google Calendar and ICS imports.
+// Shared calendars often expose other people's private time as an event titled
+// "Busy"; those are not scheduled live events and must never be costed.
+export function isBusyCalendarEvent(event: {
+  summary?: string | null;
+  status?: string | null;
+  transparency?: string | null;
+  eventType?: string | null;
+}): boolean {
+  const summary = String(event.summary || "").trim().toLowerCase();
+  if (!summary || summary === "busy") return true;
+  if (String(event.status || "").toLowerCase() === "cancelled") return true;
+  if (String(event.transparency || "").toLowerCase() === "transparent") return true;
+  const type = String(event.eventType || "").toLowerCase();
+  if (type === "workinglocation" || type === "outofoffice" || type === "focustime") return true;
+  return false;
+}
+
 export function parseDescription(description: string): { region?: string; customer?: string; expectedTraffic?: number } {
   const parts = (description || "").trim().split(/\s+/);
   // Match known cloud region codes rather than a loose "ends in a digit"
@@ -137,7 +155,10 @@ export function parseIcs(raw: string): Array<Omit<PlannedEvent, "status">> {
     const location = field("LOCATION");
     const dtstart = parseIcsDate(field("DTSTART"));
     const dtend = parseIcsDate(field("DTEND"));
+    const status = field("STATUS");
+    const transp = field("TRANSP");
     if (!summary || !dtstart) continue;
+    if (isBusyCalendarEvent({ summary, status: status === "CANCELLED" ? "cancelled" : status, transparency: transp === "TRANSPARENT" ? "transparent" : transp })) continue;
 
     const parsed = parseDescription(description + " " + summary);
     const parsedTraffic = parsed.expectedTraffic;
@@ -444,6 +465,24 @@ export async function persistPlannedEvents(events: Array<Omit<PlannedEvent, "sta
   return events.length;
 }
 
+// Delete every synced/imported planned calendar event. Used when switching
+// Google credentials/calendars or removing legacy Busy/duplicate imports
+// before a clean re-sync.
+export async function clearPlannedEvents(): Promise<number> {
+  await ensureSchema();
+  const rows = await chSelect<{ c: string }>(
+    "SELECT count() AS c FROM eventscale.google_calendar_events FINAL"
+  );
+  const deleted = Number(rows[0]?.c) || 0;
+  await clickhouse.command({ query: "TRUNCATE TABLE eventscale.google_calendar_events" });
+  await clickhouse.command({ query: "TRUNCATE TABLE eventscale.calendar_event_customers" }).catch(() => {});
+  try {
+    const m = await import("@/lib/event-calendar");
+    m.invalidateEventAnalysisCache();
+  } catch {}
+  return deleted;
+}
+
 export async function importIcs(raw: string): Promise<number> {
   const parsed = parseIcs(raw);
   if (parsed.length === 0) return 0;
@@ -526,6 +565,9 @@ export async function persistGoogleApiEvents(
     summary?: string | null;
     description?: string | null;
     location?: string | null;
+    status?: string | null;
+    transparency?: string | null;
+    eventType?: string | null;
     start?: { dateTime?: string | null; date?: string | null } | null;
     end?: { dateTime?: string | null; date?: string | null } | null;
   }>,
@@ -536,8 +578,9 @@ export async function persistGoogleApiEvents(
     const start = it.start?.dateTime || it.start?.date || "";
     const end = it.end?.dateTime || it.end?.date || "";
     if (!start) continue;
+    if (isBusyCalendarEvent(it)) continue;
     const uid = it.id || start + (it.summary || "");
-    const summary = it.summary || "Untitled event";
+    const summary = String(it.summary || "").trim();
     const description = it.description || "";
     const location = it.location || "";
     const parsed = parseDescription(`${description} ${summary} ${location}`);

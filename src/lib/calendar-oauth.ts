@@ -127,6 +127,10 @@ export async function exchangeCalendarCode(code: string): Promise<CalendarOauthS
     [EXPIRY_KEY]: tokens.expiry_date ? String(tokens.expiry_date) : "",
     [EMAIL_KEY]: email,
     [CONNECTED_KEY]: new Date().toISOString(),
+    // A fresh OAuth connection may be a different Google account/credentials;
+    // discard the previous calendar selection so the user explicitly picks one.
+    [CAL_ID_KEY]: "",
+    [CAL_NAME_KEY]: "",
   });
 
   // ponytail: fire-and-forget — tokens are stored; don't block the redirect on a full calendar fetch
