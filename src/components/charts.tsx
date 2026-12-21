@@ -146,22 +146,16 @@ interface TrendChartProps {
 }
 
 export function TrendChart({ data, height = 280, xKey = "time", lines, format, className }: TrendChartProps) {
-  const [hidden, setHidden] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useState<string | null>(null);
   if (!data?.length) return <EmptyChart height={height} />;
-  const visible = lines.filter((l) => !hidden.has(l.key));
+  const visible = selected ? lines.filter((l) => l.key === selected) : lines;
+  const hidden = new Set(selected ? lines.filter((l) => l.key !== selected).map((l) => l.key) : []);
   return (
     <div className={className}>
       <ChartLegend
         items={lines.map((l) => ({ key: l.key, name: l.name, color: l.color || "#2563eb" }))}
         hidden={hidden}
-        onToggle={(k) =>
-          setHidden((prev) => {
-            const next = new Set(prev);
-            if (next.has(k)) next.delete(k);
-            else next.add(k);
-            return next;
-          })
-        }
+        onToggle={(k) => setSelected((prev) => (prev === k ? null : k))}
       />
       <ResponsiveContainer width="100%" height={height}>
         <AreaChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
@@ -214,22 +208,16 @@ export function StackedBarChart({
   format?: (v: number) => string;
   className?: string;
 }) {
-  const [hidden, setHidden] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useState<string | null>(null);
   if (!data?.length) return <EmptyChart height={height} />;
-  const visible = series.filter((s) => !hidden.has(s.key));
+  const visible = selected ? series.filter((s) => s.key === selected) : series;
+  const hidden = new Set(selected ? series.filter((s) => s.key !== selected).map((s) => s.key) : []);
   return (
     <div className={className}>
       <ChartLegend
         items={series.map((s, i) => ({ key: s.key, name: s.name, color: s.color || CHART_COLORS[i % CHART_COLORS.length] }))}
         hidden={hidden}
-        onToggle={(k) =>
-          setHidden((prev) => {
-            const next = new Set(prev);
-            if (next.has(k)) next.delete(k);
-            else next.add(k);
-            return next;
-          })
-        }
+        onToggle={(k) => setSelected((prev) => (prev === k ? null : k))}
       />
       <ResponsiveContainer width="100%" height={height}>
         <BarChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
