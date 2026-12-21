@@ -82,8 +82,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
             ) : (
               <div className="flex items-center justify-between px-1">
-                <p className="truncate text-[11px] text-muted-foreground" title={`Egergent technologies | ${process.env.NEXT_PUBLIC_COMMIT_SHA || "dev"}`}>
-                  Egergent technologies{" "}
+                <p className="truncate text-[11px] text-muted-foreground" title={`Evergent Technologies | ${process.env.NEXT_PUBLIC_COMMIT_SHA || "dev"}`}>
+                  Evergent Technologies{" "}
                   <span className="text-muted-foreground/50">|</span>{" "}
                   <span className="font-mono">{process.env.NEXT_PUBLIC_COMMIT_SHA || "dev"}</span>
                 </p>
