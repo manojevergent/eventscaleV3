@@ -82,10 +82,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
             ) : (
               <div className="flex items-center justify-between px-1">
-                <p className="text-[11px] text-muted-foreground">
-                  EventScale Intelligence
-                  <br />
-                  <span className="text-muted-foreground/60">ClickHouse · AWS · GCP · New Relic</span>
+                <p className="truncate text-[11px] text-muted-foreground" title={`Egergent technologies | ${process.env.NEXT_PUBLIC_COMMIT_SHA || "dev"}`}>
+                  Egergent technologies{" "}
+                  <span className="text-muted-foreground/50">|</span>{" "}
+                  <span className="font-mono">{process.env.NEXT_PUBLIC_COMMIT_SHA || "dev"}</span>
                 </p>
               </div>
             )}
