@@ -56,14 +56,23 @@ function ChartTooltip({ active, payload, label, format }: ChartTooltipProps) {
 function formatDateTick(value: string, xKey?: string): string {
   if (!value) return value;
   if (xKey === "hour") return value;
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value));
+  const raw = String(value);
+  // Hourly buckets carry a full ISO timestamp; show the hour so repeated days
+  // on the axis remain distinguishable.
+  if (raw.includes("T")) {
+    const d = new Date(raw);
+    if (!isNaN(d.getTime())) {
+      return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "UTC" });
+    }
+  }
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
   if (m) {
     const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
     if (!isNaN(d.getTime())) {
       return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
     }
   }
-  return String(value).length > 14 ? String(value).slice(5, 16) : String(value);
+  return raw.length > 14 ? raw.slice(5, 16) : raw;
 }
 
 const CHART_CURSOR = { stroke: "hsl(var(--muted-foreground) / 0.6)", strokeDasharray: "4 4" } as const;
@@ -185,6 +194,62 @@ export function TrendChart({ data, height = 280, xKey = "time", lines, format, c
             />
           ))}
         </AreaChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+export function StackedBarChart({
+  data,
+  height = 280,
+  xKey = "time",
+  series,
+  format,
+  className,
+}: {
+  data: Array<Record<string, unknown>>;
+  height?: number;
+  xKey?: string;
+  series: Array<{ key: string; name: string; color?: string }>;
+  format?: (v: number) => string;
+  className?: string;
+}) {
+  const [hidden, setHidden] = useState<Set<string>>(new Set());
+  if (!data?.length) return <EmptyChart height={height} />;
+  const visible = series.filter((s) => !hidden.has(s.key));
+  return (
+    <div className={className}>
+      <ChartLegend
+        items={series.map((s, i) => ({ key: s.key, name: s.name, color: s.color || CHART_COLORS[i % CHART_COLORS.length] }))}
+        hidden={hidden}
+        onToggle={(k) =>
+          setHidden((prev) => {
+            const next = new Set(prev);
+            if (next.has(k)) next.delete(k);
+            else next.add(k);
+            return next;
+          })
+        }
+      />
+      <ResponsiveContainer width="100%" height={height}>
+        <BarChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
+          <XAxis dataKey={xKey} fontSize={11} tickLine={false} axisLine={false} minTickGap={28} tickFormatter={(v) => formatDateTick(v, xKey)} />
+          <YAxis fontSize={11} tickLine={false} axisLine={false} width={52} />
+          <Tooltip content={<ChartTooltip format={format} />} cursor={CHART_CURSOR} />
+          {visible.map((s, i) => (
+            <Bar
+              key={s.key}
+              dataKey={s.key}
+              name={s.name}
+              stackId="total"
+              fill={s.color || CHART_COLORS[i % CHART_COLORS.length]}
+              maxBarSize={32}
+              isAnimationActive
+              animationDuration={500}
+            />
+          ))}
+        </BarChart>
       </ResponsiveContainer>
     </div>
   );

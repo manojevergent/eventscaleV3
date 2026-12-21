@@ -1,12 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { CloudCog, DollarSign, Download, Sparkles, TrendingUp, CalendarDays } from "lucide-react";
 import Link from "next/link";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { MetricCard } from "@/components/metric-card";
-import { EmptyChart, LoadingChart, Sparkline, TrendChart } from "@/components/charts";
+import { CHART_COLORS, EmptyChart, LoadingChart, Sparkline, StackedBarChart, TrendChart } from "@/components/charts";
 import { SetTitle } from "@/components/set-title";
 import { fmtCurrency, fmtCurrencyCompact, fmtPct } from "@/lib/format";
 import { downloadCsv } from "@/lib/csv";
@@ -20,7 +20,7 @@ interface CostData {
   changePct: number;
   dailyAverage: number;
   forecastNext30: number;
-  series: Array<{ time: string; total: number; previous: number; change: number; forecast?: number }>;
+  series: Array<{ time: string; total: number; previous: number; change: number; forecast?: number; groups?: Record<string, number> }>;
   groups: Array<{ key: string; total: number; changePct: number; share: number; spark: number[] }>;
   anomalies: Array<{ date: string; key: string; deviation: number; severity: string }>;
   accounts?: Array<{ id: string; name: string; provider: string; total: number; monthlyRunRate: number }>;
@@ -59,6 +59,7 @@ export default function CostPage() {
   const [data, setData] = useState<CostData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [chartType, setChartType] = useState<"bars" | "area">("bars");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -88,6 +89,39 @@ export default function CostPage() {
   }, [load]);
 
   const seriesData = (data?.series || []).map((p) => ({ ...p, forecastValue: p.forecast }));
+
+  const barChart = useMemo(() => {
+    const allGroups = data?.groups || [];
+    const top = allGroups.slice(0, 8);
+    const rest = allGroups.slice(8);
+    const otherTotal = rest.reduce((sum, g) => sum + (Number(g.total) || 0), 0);
+    const barSeries = top.map((g, i) => ({
+      key: `g${i}`,
+      name: g.key,
+      color: CHART_COLORS[i % CHART_COLORS.length],
+    }));
+    if (otherTotal > 0) barSeries.push({ key: "other", name: "Other", color: "#64748b" });
+    if (barSeries.length === 0) barSeries.push({ key: "total", name: "Total", color: "#2563eb" });
+
+    const rows = (data?.series || [])
+      .filter((p) => p.forecast == null)
+      .map((p) => {
+        const row: Record<string, unknown> = { time: p.time };
+        if (top.length === 0) {
+          row.total = Number(p.total) || 0;
+          return row;
+        }
+        let topSum = 0;
+        top.forEach((g, i) => {
+          const value = Number(p.groups?.[g.key] ?? 0) || 0;
+          row[`g${i}`] = value;
+          topSum += value;
+        });
+        if (otherTotal > 0) row.other = Math.max(0, (Number(p.total) || 0) - topSum);
+        return row;
+      });
+    return { rows, series: barSeries };
+  }, [data]);
 
   return (
     <div className="space-y-6">
@@ -156,15 +190,45 @@ export default function CostPage() {
       </div>
 
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle>Spend over time</CardTitle>
-          <CardDescription>
-            {metric} cost, {granularity} · dashed line is forecast
-          </CardDescription>
+        <CardHeader className="flex flex-row items-start justify-between gap-3 pb-2">
+          <div>
+            <CardTitle>Spend over time</CardTitle>
+            <CardDescription>
+              {metric} cost, {granularity} · stacked by {groupBy === "none" ? "total" : groupBy}
+            </CardDescription>
+          </div>
+          <div className="flex shrink-0 items-center rounded-md border p-0.5 text-xs">
+            <button
+              onClick={() => setChartType("bars")}
+              className={cn(
+                "cursor-pointer rounded px-2.5 py-1 font-medium transition-colors",
+                chartType === "bars" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              Bars
+            </button>
+            <button
+              onClick={() => setChartType("area")}
+              className={cn(
+                "cursor-pointer rounded px-2.5 py-1 font-medium transition-colors",
+                chartType === "area" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              Area
+            </button>
+          </div>
         </CardHeader>
         <CardContent>
           {loading ? (
             <LoadingChart height={320} />
+          ) : chartType === "bars" ? (
+            <StackedBarChart
+              data={barChart.rows}
+              xKey="time"
+              height={320}
+              format={fmtCurrencyCompact}
+              series={barChart.series}
+            />
           ) : (
             <TrendChart
               data={seriesData}
