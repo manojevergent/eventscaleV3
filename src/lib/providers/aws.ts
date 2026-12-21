@@ -155,9 +155,9 @@ export async function scrapeAws(config: AwsConfig): Promise<MockAsset[]> {
 // ---- Cost Explorer ----
 
 export interface CostQuery {
-  start: string; // YYYY-MM-DD
-  end: string; // YYYY-MM-DD (exclusive)
-  granularity: "DAILY" | "MONTHLY";
+  start: string; // YYYY-MM-DD (or ISO timestamp for HOURLY)
+  end: string; // YYYY-MM-DD (exclusive) (or ISO timestamp for HOURLY)
+  granularity: "DAILY" | "MONTHLY" | "HOURLY";
   metric: "UnblendedCost" | "AmortizedCost";
   groupBy?: { key: string; value?: string };
 }

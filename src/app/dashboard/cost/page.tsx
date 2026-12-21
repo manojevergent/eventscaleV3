@@ -152,7 +152,7 @@ export default function CostPage() {
         <MetricCard title="Total spend" value={fmtCurrencyCompact(data?.total || 0)} delta={data ? data.changePct : null} invertDelta sub={`last ${days} days`} icon={DollarSign} spark={data?.series.filter((p) => p.forecast == null).map((p) => p.total)} />
         <MetricCard title="Daily average" value={fmtCurrencyCompact(data?.dailyAverage || 0)} delta={null} sub="amortized, per day" icon={CalendarDays} iconClass="bg-cyan-500/10 text-cyan-600" />
         <MetricCard title="Forecast next 30d" value={fmtCurrencyCompact(data?.forecastNext30 || 0)} delta={data ? Math.round(((data.forecastNext30 - data.total) / (data.total || 1)) * 100) : null} invertDelta sub="projected run" icon={TrendingUp} iconClass="bg-violet-500/10 text-violet-600" />
-        <MetricCard title="Top service" value={data?.groups?.[0]?.key || "—"} delta={data?.groups?.[0] ? data.groups[0].changePct : null} invertDelta sub={data?.groups?.[0] ? fmtCurrency(data.groups[0].total) + " total" : "no data"} icon={Sparkles} iconClass="bg-amber-500/10 text-amber-600" />
+        <MetricCard title={`Top ${groupBy === "none" ? "total" : groupBy}`} value={data?.groups?.[0]?.key || "-"} delta={data?.groups?.[0] ? data.groups[0].changePct : null} invertDelta sub={data?.groups?.[0] ? fmtCurrency(data.groups[0].total) + " total" : "no data"} icon={Sparkles} iconClass="bg-amber-500/10 text-amber-600" />
       </div>
 
       <Card>
