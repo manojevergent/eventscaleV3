@@ -111,54 +111,88 @@ function toNum(v: unknown): number {
 export async function queryCustomerTraffic(
   startMs: number,
   endMs: number
-): Promise<{ ok: boolean; customers: CustomerTraffic[]; error?: string; query?: string }> {
+): Promise<{
+  ok: boolean;
+  customers: CustomerTraffic[];
+  error?: string;
+  query?: string;
+  accountsQueried?: number;
+  accountErrors?: string[];
+}> {
   const cfg = await getNrTrafficConfig();
   const startIso = new Date(startMs).toISOString().slice(0, 19).replace("T", " ");
   const endIso = new Date(endMs).toISOString().slice(0, 19).replace("T", " ");
   const q = buildWindowQuery(cfg.query, startIso, endIso);
 
   const accounts = await listAccounts(true);
-  const nr = accounts.find(
+  const nrAccounts = accounts.filter(
     (a) =>
       a.provider === "newrelic" &&
       a.status !== "demo" &&
       !(a.config as Record<string, unknown>)?.demo &&
       (a.config as Record<string, unknown>)?.apiKey
   );
-  if (!nr) return { ok: false, customers: [], error: "New Relic is not linked (Settings → New Relic traffic source)", query: q };
-
-  try {
-    const results = await runNrql(nr.config as NrConfig, q);
-    const byCustomer = new Map<string, { min: number; avg: number; max: number; respW: number; respSum: number; p95: number; endpoints: number }>();
-    for (const r of results) {
-      const facet = Array.isArray(r.facet) ? String(r.facet[0] ?? "") : String(r.facet ?? r.transactionName ?? "");
-      const customer = extractCustomer(facet, cfg.customerRegex);
-      if (!customer) continue;
-      const cur = byCustomer.get(customer) || { min: 0, avg: 0, max: 0, respW: 0, respSum: 0, p95: 0, endpoints: 0 };
-      cur.min += toNum(r.minRpm);
-      cur.avg += toNum(r.avgRpm);
-      cur.max += toNum(r.maxRpm);
-      const w = toNum(r.avgRpm);
-      cur.respSum += toNum(r.respMs) * w;
-      cur.respW += w;
-      cur.p95 = Math.max(cur.p95, toNum(r.p95));
-      cur.endpoints += 1;
-      byCustomer.set(customer, cur);
-    }
-    const customers: CustomerTraffic[] = Array.from(byCustomer.entries())
-      .map(([customer, c]) => ({
-        customer,
-        min: Math.round(c.min), // requests/minute at each aggregate level
-        avg: Math.round(c.avg),
-        max: Math.round(c.max),
-        avgResponseMs: c.respW > 0 ? Math.round(c.respSum / c.respW) : 0,
-        p95Ms: Math.round(c.p95),
-        endpoints: c.endpoints,
-        source: "newrelic-live" as const,
-      }))
-      .sort((a, b) => b.avg - a.avg);
-    return { ok: true, customers, query: q };
-  } catch (err) {
-    return { ok: false, customers: [], error: String(err), query: q };
+  if (!nrAccounts.length) {
+    return { ok: false, customers: [], error: "New Relic is not linked (Settings → New Relic traffic source)", query: q };
   }
+
+  const byCustomer = new Map<string, { min: number; avg: number; max: number; respW: number; respSum: number; p95: number; endpoints: number }>();
+  const accountErrors: string[] = [];
+  let accountsQueried = 0;
+
+  // Query every linked New Relic account and combine the per-customer series.
+  // Different accounts may cover different customers/apps or regions.
+  for (const nr of nrAccounts) {
+    try {
+      const results = await runNrql(nr.config as NrConfig, q);
+      accountsQueried += 1;
+      for (const r of results) {
+        const facet = Array.isArray(r.facet) ? String(r.facet[0] ?? "") : String(r.facet ?? r.transactionName ?? "");
+        const customer = extractCustomer(facet, cfg.customerRegex);
+        if (!customer) continue;
+        const cur = byCustomer.get(customer) || { min: 0, avg: 0, max: 0, respW: 0, respSum: 0, p95: 0, endpoints: 0 };
+        cur.min += toNum(r.minRpm);
+        cur.avg += toNum(r.avgRpm);
+        cur.max += toNum(r.maxRpm);
+        const w = toNum(r.avgRpm);
+        cur.respSum += toNum(r.respMs) * w;
+        cur.respW += w;
+        cur.p95 = Math.max(cur.p95, toNum(r.p95));
+        cur.endpoints += 1;
+        byCustomer.set(customer, cur);
+      }
+    } catch (err) {
+      accountErrors.push(`${nr.name || nr.id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (!accountsQueried) {
+    return {
+      ok: false,
+      customers: [],
+      error: accountErrors[0] || "New Relic query failed for all linked accounts",
+      query: q,
+      accountErrors,
+    };
+  }
+
+  const customers: CustomerTraffic[] = Array.from(byCustomer.entries())
+    .map(([customer, c]) => ({
+      customer,
+      min: Math.round(c.min), // requests/minute at each aggregate level
+      avg: Math.round(c.avg),
+      max: Math.round(c.max),
+      avgResponseMs: c.respW > 0 ? Math.round(c.respSum / c.respW) : 0,
+      p95Ms: Math.round(c.p95),
+      endpoints: c.endpoints,
+      source: "newrelic-live" as const,
+    }))
+    .sort((a, b) => b.avg - a.avg);
+  return {
+    ok: true,
+    customers,
+    query: q,
+    accountsQueried,
+    ...(accountErrors.length ? { accountErrors } : {}),
+  };
 }

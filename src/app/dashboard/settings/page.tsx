@@ -83,10 +83,19 @@ export default function SettingsPage() {
   const [smtpSaving, setSmtpSaving] = useState(false);
   const [smtpLoaded, setSmtpLoaded] = useState(false);
 
-  // New Relic traffic source state
-  const [nr, setNr] = useState<{ connected: boolean; name?: string; config?: { accountId?: string; region?: string } }>({ connected: false });
-  const [nrForm, setNrForm] = useState({ apiKey: "", accountId: "", region: "us" });
+  // New Relic traffic sources (multiple accounts supported)
+  interface NrAccountRow {
+    id: string;
+    name: string;
+    status: string;
+    accountId: string;
+    region: string;
+    lastSyncAt?: string | null;
+  }
+  const [nrAccounts, setNrAccounts] = useState<NrAccountRow[]>([]);
+  const [nrForm, setNrForm] = useState({ name: "", apiKey: "", accountId: "", region: "us" });
   const [nrSaving, setNrSaving] = useState(false);
+  const [nrRemoving, setNrRemoving] = useState<string | null>(null);
 
   // Users & Groups state
   const [users, setUsers] = useState<AppUser[]>([]);
@@ -120,14 +129,26 @@ export default function SettingsPage() {
     }
   }, []);
 
+  const loadNr = useCallback(async () => {
+    try {
+      const j = await (await fetch("/api/newrelic/connection")).json();
+      if (Array.isArray(j.accounts)) {
+        setNrAccounts(j.accounts);
+      } else if (j.connected) {
+        setNrAccounts([{ id: "legacy", name: j.name || "New Relic", status: "connected", accountId: j.config?.accountId || "", region: j.config?.region || "us", lastSyncAt: j.lastSyncAt }]);
+      } else {
+        setNrAccounts([]);
+      }
+    } catch {
+      setNrAccounts([]);
+    }
+  }, []);
+
   useEffect(() => {
     load();
     loadUsers();
-    fetch("/api/newrelic/connection")
-      .then((r) => r.json())
-      .then((j) => setNr({ connected: Boolean(j.connected), name: j.name, config: j.config }))
-      .catch(() => {});
-  }, [load, loadUsers]);
+    loadNr();
+  }, [load, loadUsers, loadNr]);
 
   async function saveUser() {
     setUserSaving(true);
@@ -225,10 +246,10 @@ export default function SettingsPage() {
       });
       const json = await res.json();
       if (!json.ok) throw new Error(json.error || "Failed to link New Relic");
-      toast.success("New Relic linked", { description: "Traffic correlation will use live NRQL data." });
-      setNrForm({ apiKey: "", accountId: "", region: nrForm.region });
-      const st = await (await fetch("/api/newrelic/connection")).json();
-      setNr({ connected: Boolean(st.connected), name: st.name, config: st.config });
+      toast.success("New Relic account added", { description: `Account ${nrForm.accountId} (${nrForm.region}) is now linked.` });
+      setNrForm({ name: "", apiKey: "", accountId: "", region: nrForm.region });
+      if (Array.isArray(json.accounts)) setNrAccounts(json.accounts);
+      else await loadNr();
     } catch (e: unknown) {
       toast.error("Failed to link New Relic", { description: e instanceof Error ? e.message : "Unknown error" });
     } finally {
@@ -236,14 +257,20 @@ export default function SettingsPage() {
     }
   }
 
-  async function disconnectNr() {
-    if (!confirm("Unlink New Relic? Event traffic correlation will fall back to the ingested metrics ledger.")) return;
+  async function disconnectNr(id: string, accountLabel: string) {
+    if (!confirm(`Unlink New Relic account "${accountLabel}"? Live traffic queries will stop using this account.`)) return;
+    setNrRemoving(id);
     try {
-      await fetch("/api/newrelic/connection", { method: "DELETE" });
-      toast.success("New Relic unlinked");
-      setNr({ connected: false });
-    } catch {
-      toast.error("Unlink failed");
+      const res = await fetch(`/api/newrelic/connection?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.ok === false) throw new Error(json.error || "Unlink failed");
+      toast.success("New Relic account unlinked");
+      if (Array.isArray(json.accounts)) setNrAccounts(json.accounts);
+      else await loadNr();
+    } catch (e: unknown) {
+      toast.error("Unlink failed", { description: e instanceof Error ? e.message : "Unknown error" });
+    } finally {
+      setNrRemoving(null);
     }
   }
 
@@ -403,62 +430,73 @@ export default function SettingsPage() {
         <CardHeader className="flex flex-col gap-3 space-y-0 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <CardTitle className="flex items-center gap-2">
-              <Activity className="h-4 w-4 text-violet-600" /> New Relic — traffic source
+              <Activity className="h-4 w-4 text-violet-600" /> New Relic - traffic sources
             </CardTitle>
             <CardDescription>
-              New Relic is not a cloud account. It is linked here and used only to correlate event
-              traffic (expected vs received, response times) via live NRQL.
+              New Relic is not a cloud account. Link one or more New Relic accounts here; live traffic
+              queries and event correlation combine all linked accounts.
             </CardDescription>
           </div>
-          <Badge variant={nr.connected ? "default" : "outline"}>{nr.connected ? "Linked" : "Not linked"}</Badge>
+          <Badge variant={nrAccounts.length ? "default" : "outline"}>
+            {nrAccounts.length ? `${nrAccounts.length} linked` : "Not linked"}
+          </Badge>
         </CardHeader>
         <CardContent className="space-y-4">
-          {nr.connected ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-violet-500/30 bg-violet-500/5 p-3 text-sm">
-              <div>
-                <p className="font-medium">{nr.name || "New Relic"}</p>
-                <p className="text-xs text-muted-foreground">
-                  Account {nr.config?.accountId || "—"} · region {nr.config?.region || "us"}
-                </p>
-              </div>
-              <div className="flex gap-2">
-                <Button size="sm" variant="outline" onClick={() => setNr({ connected: false })}>
-                  Re-link
-                </Button>
-                <Button size="sm" variant="destructive" onClick={disconnectNr}>
-                  <Trash2 className="h-3.5 w-3.5" /> Unlink
-                </Button>
-              </div>
+          {nrAccounts.length > 0 ? (
+            <div className="space-y-2">
+              {nrAccounts.map((acc) => (
+                <div key={acc.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-violet-500/30 bg-violet-500/5 p-3 text-sm">
+                  <div>
+                    <p className="font-medium">{acc.name || "New Relic"}</p>
+                    <p className="text-xs text-muted-foreground">
+                      Account {acc.accountId || "-"} · region {acc.region || "us"}
+                      {acc.status ? ` · ${acc.status}` : ""}
+                      {acc.lastSyncAt ? ` · last sync ${fmtDateTime(acc.lastSyncAt)}` : ""}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => disconnectNr(acc.id, acc.name || acc.accountId || "New Relic")}
+                    disabled={nrRemoving === acc.id}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> {nrRemoving === acc.id ? "Removing…" : "Remove"}
+                  </Button>
+                </div>
+              ))}
             </div>
-          ) : (
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="nr-key">API key (INGEST-type)</Label>
-                <Input id="nr-key" type="password" placeholder="NRAK-…" value={nrForm.apiKey} onChange={(e) => setNrForm((p) => ({ ...p, apiKey: e.target.value }))} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="nr-acc">Account ID</Label>
-                <Input id="nr-acc" placeholder="1234567" value={nrForm.accountId} onChange={(e) => setNrForm((p) => ({ ...p, accountId: e.target.value }))} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="nr-region">Region</Label>
-                <select
-                  id="nr-region"
-                  value={nrForm.region}
-                  onChange={(e) => setNrForm((p) => ({ ...p, region: e.target.value }))}
-                  className="h-9 w-full cursor-pointer rounded-md border border-border bg-background px-3 text-sm"
-                >
-                  <option value="us">us</option>
-                  <option value="eu">eu</option>
-                </select>
-              </div>
-              <div className="sm:col-span-3">
-                <Button size="sm" onClick={saveNr} disabled={nrSaving || !nrForm.apiKey || !nrForm.accountId}>
-                  <Activity className="h-3.5 w-3.5" /> {nrSaving ? "Linking…" : "Link New Relic"}
-                </Button>
-              </div>
+          ) : null}
+          <div className="grid gap-3 sm:grid-cols-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="nr-name">Display name (optional)</Label>
+              <Input id="nr-name" placeholder="New Relic US prod" value={nrForm.name} onChange={(e) => setNrForm((p) => ({ ...p, name: e.target.value }))} />
             </div>
-          )}
+            <div className="space-y-1.5">
+              <Label htmlFor="nr-key">API key (User / INGEST-type)</Label>
+              <Input id="nr-key" type="password" placeholder="NRAK-…" value={nrForm.apiKey} onChange={(e) => setNrForm((p) => ({ ...p, apiKey: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="nr-acc">Account ID</Label>
+              <Input id="nr-acc" placeholder="1234567" value={nrForm.accountId} onChange={(e) => setNrForm((p) => ({ ...p, accountId: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="nr-region">Region</Label>
+              <select
+                id="nr-region"
+                value={nrForm.region}
+                onChange={(e) => setNrForm((p) => ({ ...p, region: e.target.value }))}
+                className="h-9 w-full cursor-pointer rounded-md border border-border bg-background px-3 text-sm"
+              >
+                <option value="us">us</option>
+                <option value="eu">eu</option>
+              </select>
+            </div>
+            <div className="sm:col-span-4">
+              <Button size="sm" onClick={saveNr} disabled={nrSaving || !nrForm.apiKey || !nrForm.accountId}>
+                <Plus className="h-3.5 w-3.5" /> {nrSaving ? "Adding…" : "Add New Relic account"}
+              </Button>
+            </div>
+          </div>
         </CardContent>
       </Card>
 
