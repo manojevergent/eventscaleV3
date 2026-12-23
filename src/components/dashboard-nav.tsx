@@ -61,7 +61,6 @@ const sections = [
       { name: "Cost Analytics", href: "/dashboard/finops/analytics", icon: LineChart },
       { name: "Governance & Reports", href: "/dashboard/finops/governance", icon: ShieldAlert },
       { name: "AI Copilot", href: "/dashboard/copilot", icon: Sparkles },
-      { name: "Dashboard Builder", href: "/dashboard/builder", icon: LayoutDashboard },
       { name: "Compliance Center", href: "/dashboard/compliance", icon: ShieldCheck },
     ],
   },
