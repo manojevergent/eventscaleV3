@@ -6,6 +6,7 @@ import Link from "next/link";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { MetricCard } from "@/components/metric-card";
+import { AwsServiceIcon, resolveAwsService } from "@/components/aws-service-icon";
 import { CHART_COLORS, EmptyChart, LoadingChart, Sparkline, StackedBarChart, TrendChart } from "@/components/charts";
 import { SetTitle } from "@/components/set-title";
 import { fmtCurrency, fmtCurrencyCompact, fmtPct } from "@/lib/format";
@@ -264,23 +265,27 @@ export default function CostPage() {
                   <span className="text-right">Share</span>
                   <span className="text-right">Trend</span>
                 </div>
-                {data.groups.map((g, i) => (
-                  <div key={g.key} className="grid grid-cols-2 items-center gap-3 rounded-lg border px-3 py-2 md:grid-cols-[1fr_110px_90px_90px_120px]">
-                    <div className="flex items-center gap-2">
-                      <span className="flex h-6 w-6 items-center justify-center rounded-md bg-muted text-[11px] font-bold">{i + 1}</span>
-                      <span className="truncate text-sm font-medium">{g.key}</span>
+                {data.groups.map((g, i) => {
+                  const serviceMeta = groupBy === "service" ? resolveAwsService(g.key) : null;
+                  return (
+                    <div key={g.key} className="grid grid-cols-2 items-center gap-3 rounded-lg border px-3 py-2 md:grid-cols-[1fr_110px_90px_90px_120px]">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-muted text-[11px] font-bold">{i + 1}</span>
+                        {serviceMeta ? <AwsServiceIcon service={g.key} size={20} /> : null}
+                        <span className="truncate text-sm font-medium">{g.key}</span>
+                      </div>
+                      <span className="text-right text-sm font-semibold">{fmtCurrency(g.total)}</span>
+                      <span className={cn("text-right text-sm font-medium", g.changePct >= 0 ? "text-red-600" : "text-emerald-600")}>
+                        {g.changePct >= 0 ? "+" : ""}
+                        {g.changePct}%
+                      </span>
+                      <span className="text-right text-sm text-muted-foreground">{fmtPct(g.share)}</span>
+                      <div className="hidden md:block">
+                        <Sparkline data={g.spark} color={g.changePct >= 0 ? "#dc2626" : "#059669"} />
+                      </div>
                     </div>
-                    <span className="text-right text-sm font-semibold">{fmtCurrency(g.total)}</span>
-                    <span className={cn("text-right text-sm font-medium", g.changePct >= 0 ? "text-red-600" : "text-emerald-600")}>
-                      {g.changePct >= 0 ? "+" : ""}
-                      {g.changePct}%
-                    </span>
-                    <span className="text-right text-sm text-muted-foreground">{fmtPct(g.share)}</span>
-                    <div className="hidden md:block">
-                      <Sparkline data={g.spark} color={g.changePct >= 0 ? "#dc2626" : "#059669"} />
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </CardContent>
@@ -299,8 +304,11 @@ export default function CostPage() {
             ) : (
               data.anomalies.slice(0, 8).map((a, i) => (
                 <div key={i} className="flex items-center justify-between rounded-lg border p-2.5">
-                  <div>
-                    <p className="text-sm font-medium">{a.key}</p>
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 truncate text-sm font-medium">
+                      <AwsServiceIcon service={a.key} size={15} />
+                      {a.key}
+                    </p>
                     <p className="text-xs text-muted-foreground">{a.date}</p>
                   </div>
                   <Badge variant={a.severity === "high" ? "destructive" : "secondary"}>

@@ -20,6 +20,7 @@ import {
 import { Inbox } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ThreeDimensionalBarChart } from "@/components/ui/3d-bars-chart";
+import { AwsServiceIcon, ProviderIcon, resolveAwsService, resolveProvider } from "@/components/aws-service-icon";
 
 export const CHART_COLORS = ["#2563eb", "#7c3aed", "#0891b2", "#059669", "#d97706", "#dc2626", "#64748b", "#db2777"];
 
@@ -42,13 +43,24 @@ function ChartTooltip({ active, payload, label, format }: ChartTooltipProps) {
   return (
     <div className="rounded-lg border bg-background/95 px-3 py-2 text-xs shadow-md backdrop-blur">
       <p className="mb-1 font-medium text-muted-foreground">{label}</p>
-      {payload.map((p, i) => (
-        <div key={i} className="flex items-center gap-2">
-          <span className="h-2 w-2 rounded-full" style={{ background: p.color || p.fill }} />
-          <span className="text-muted-foreground">{p.name}:</span>
-          <span className="font-semibold tabular-nums">{format ? format(p.value ?? 0) : p.value}</span>
-        </div>
-      ))}
+      {payload.map((p, i) => {
+        const name = String(p.name ?? "");
+        const hasService = Boolean(resolveAwsService(name));
+        const hasProvider = !hasService && Boolean(resolveProvider(name));
+        return (
+          <div key={i} className="flex items-center gap-2">
+            {hasService ? (
+              <AwsServiceIcon service={name} size={14} />
+            ) : hasProvider ? (
+              <ProviderIcon provider={name} size={14} />
+            ) : (
+              <span className="h-2 w-2 rounded-full" style={{ background: p.color || p.fill }} />
+            )}
+            <span className="text-muted-foreground">{p.name}:</span>
+            <span className="font-semibold tabular-nums">{format ? format(p.value ?? 0) : p.value}</span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -78,6 +90,8 @@ function formatDateTick(value: string, xKey?: string): string {
 const CHART_CURSOR = { stroke: "hsl(var(--muted-foreground) / 0.6)", strokeDasharray: "4 4" } as const;
 
 function ChartLegendItem({ color, name, active, onClick }: { color: string; name: string; active: boolean; onClick: () => void }) {
+  const hasService = Boolean(resolveAwsService(name));
+  const hasProvider = !hasService && Boolean(resolveProvider(name));
   return (
     <button
       onClick={onClick}
@@ -86,7 +100,12 @@ function ChartLegendItem({ color, name, active, onClick }: { color: string; name
         active ? "border-border text-foreground" : "border-border/40 text-muted-foreground/50 line-through"
       )}
     >
-      <span className="h-2 w-2 rounded-full" style={{ background: color }} />
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: color, opacity: active ? 1 : 0.45 }} />
+      {hasService ? (
+        <AwsServiceIcon service={name} size={15} className={cn(!active && "opacity-50 grayscale")} />
+      ) : hasProvider ? (
+        <ProviderIcon provider={name} size={15} className={cn(!active && "opacity-50 grayscale")} />
+      ) : null}
       {name}
     </button>
   );
@@ -337,13 +356,23 @@ export function DonutChart({
       </ResponsiveContainer>
       {showLegend && (
         <div className="flex-1 space-y-1.5">
-          {data.slice(0, 6).map((d, i) => (
-            <div key={i} className="flex items-center gap-2 text-xs">
-              <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: colors[i % colors.length] }} />
-              <span className="flex-1 truncate text-muted-foreground">{donutField(d, nameKey)}</span>
-              <span className="font-medium tabular-nums">{total ? Math.round((Number(donutField(d, valueKey)) / total) * 100) : 0}%</span>
-            </div>
-          ))}
+          {data.slice(0, 6).map((d, i) => {
+            const name = String(donutField(d, nameKey) ?? "");
+            const hasService = Boolean(resolveAwsService(name));
+            const hasProvider = !hasService && Boolean(resolveProvider(name));
+            return (
+              <div key={i} className="flex items-center gap-2 text-xs">
+                <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: colors[i % colors.length] }} />
+                {hasService ? (
+                  <AwsServiceIcon service={name} size={15} />
+                ) : hasProvider ? (
+                  <ProviderIcon provider={name} size={15} />
+                ) : null}
+                <span className="flex-1 truncate text-muted-foreground">{donutField(d, nameKey)}</span>
+                <span className="font-medium tabular-nums">{total ? Math.round((Number(donutField(d, valueKey)) / total) * 100) : 0}%</span>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
@@ -537,6 +566,8 @@ export function WaterfallChart({
           const h = scale(r.span);
           const y = H - 40 - (scale(r.base) + h);
           const color = r.kind === "start" ? "#2563eb" : r.kind === "end" ? "#7c3aed" : r.deltaSign === "up" ? "#dc2626" : "#059669";
+          const hasIcon = Boolean(resolveAwsService(r.label));
+          const cx = x + (bw * 0.7) / 2;
           return (
             <g key={i}>
               <rect
@@ -551,10 +582,11 @@ export function WaterfallChart({
               >
                 <title>{r.label + ": " + (format ? format(r.value) : r.value)}</title>
               </rect>
-              <text x={x + (bw * 0.7) / 2} y={y - 4} textAnchor="middle" fontSize="10" fill={color}>
+              <text x={cx} y={y - 4} textAnchor="middle" fontSize="10" fill={color}>
                 {r.kind === "delta" ? (r.deltaSign === "up" ? "+" : "−") + (format ? format(r.value) : r.value) : format ? format(r.value) : r.value}
               </text>
-              <text x={x + (bw * 0.7) / 2} y={H - 24} textAnchor="middle" fontSize="9" fill="hsl(var(--muted-foreground))">
+              {hasIcon ? <AwsServiceIcon service={r.label} size={11} x={cx - 5.5} y={H - 32} /> : null}
+              <text x={cx} y={hasIcon ? H - 7 : H - 24} textAnchor="middle" fontSize="9" fill="hsl(var(--muted-foreground))">
                 {r.label.length > 12 ? r.label.slice(0, 11) + "…" : r.label}
               </text>
             </g>

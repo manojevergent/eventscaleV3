@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Activity, Cloud, Database, Mail, Plus, RefreshCw, Save, Trash2, Users, UserPlus, Wand2 } from "lucide-react";
+import { Activity, Database, Mail, Plus, RefreshCw, Save, Trash2, Users, UserPlus, Wand2 } from "lucide-react";
 import { toast } from "sonner";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { LoadingChart } from "@/components/charts";
+import { ProviderIcon } from "@/components/aws-service-icon";
 import { fmtDateTime } from "@/lib/format";
 import { PROVIDER_LABEL } from "@/lib/use-account";
 
@@ -393,7 +394,12 @@ export default function SettingsPage() {
                   {accounts.map((a) => (
                     <tr key={a.id} className="border-b">
                       <td className="px-3 py-2 font-medium">{a.name}</td>
-                      <td className="px-3 py-2"><Badge variant="secondary">{PROVIDER_LABEL[a.provider] || a.provider}</Badge></td>
+                      <td className="px-3 py-2">
+                        <Badge variant="secondary" className="gap-1">
+                          <ProviderIcon provider={a.provider} size={13} />
+                          {PROVIDER_LABEL[a.provider] || a.provider}
+                        </Badge>
+                      </td>
                       <td className="px-3 py-2 text-muted-foreground">{a.config?.demo ? "Demo" : "Live"}</td>
                       <td className="px-3 py-2">
                         <Badge variant={a.status === "error" ? "destructive" : a.status === "connected" ? "default" : "secondary"}>{a.status}</Badge>
@@ -419,7 +425,7 @@ export default function SettingsPage() {
           <div className="flex flex-wrap items-center gap-2">
             {PROVIDERS.map((p) => (
               <Button key={p} variant="outline" size="sm" onClick={() => openAdd(p)}>
-                <Plus className="h-3.5 w-3.5" /> Add {PROVIDER_LABEL[p]}
+                <ProviderIcon provider={p} size={15} /> Add {PROVIDER_LABEL[p]}
               </Button>
             ))}
           </div>
@@ -658,7 +664,7 @@ export default function SettingsPage() {
         <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Cloud className="h-4 w-4 text-primary" /> Add {PROVIDER_LABEL[provider]}
+              <ProviderIcon provider={provider} size={20} /> Add {PROVIDER_LABEL[provider]}
             </DialogTitle>
             <DialogDescription>
               Enter credentials to scrape real infrastructure.

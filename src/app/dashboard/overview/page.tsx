@@ -12,6 +12,7 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { MetricCard } from "@/components/metric-card";
+import { AwsServiceIcon, ProviderIcon } from "@/components/aws-service-icon";
 import { DonutChart, LoadingChart, TrendChart } from "@/components/charts";
 import { fmtCurrency, fmtCurrencyCompact, fmtCompact } from "@/lib/format";
 import { PROVIDER_LABEL, useSelectedAccount } from "@/lib/use-account";
@@ -212,8 +213,11 @@ export default function OverviewPage() {
             ) : (
               cost.anomalies.slice(0, 6).map((a, i) => (
                 <div key={i} className="flex items-center justify-between rounded-lg border p-2.5">
-                  <div>
-                    <p className="text-sm font-medium">{a.key}</p>
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 truncate text-sm font-medium">
+                      <AwsServiceIcon service={a.key} size={15} />
+                      {a.key}
+                    </p>
                     <p className="text-xs text-muted-foreground">{a.date}</p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -247,8 +251,9 @@ export default function OverviewPage() {
                     {a.status}
                   </Badge>
                 </div>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {PROVIDER_LABEL[a.provider] || a.provider} · run rate {fmtCurrency(a.monthlyRunRate)}/mo
+                <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <ProviderIcon provider={a.provider} size={15} />
+                  <span>{PROVIDER_LABEL[a.provider] || a.provider} · run rate {fmtCurrency(a.monthlyRunRate)}/mo</span>
                 </p>
               </div>
             ))}

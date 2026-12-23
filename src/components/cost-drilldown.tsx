@@ -5,6 +5,7 @@ import { ComposedChart, Area, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, 
 import { Activity, ArrowUp, CornerUpLeft, Network, TrendingUp } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { AwsServiceIcon, ProviderIcon, resolveAwsService } from "@/components/aws-service-icon";
 import { EmptyChart, LoadingChart } from "@/components/charts";
 import { fmtCurrency, fmtCurrencyCompact, fmtDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -294,10 +295,15 @@ export function CostDrilldown() {
                   setSelectedKey(null);
                 }}
                 className={cn(
-                  "cursor-pointer rounded-md px-2 py-1 font-medium",
+                  "cursor-pointer inline-flex items-center gap-1.5 rounded-md px-2 py-1 font-medium",
                   i === crumbs.length - 1 ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted"
                 )}
               >
+                {c.level === "service" ? (
+                  <AwsServiceIcon service={c.key} size={15} />
+                ) : c.level === "provider" ? (
+                  <ProviderIcon provider={c.key} size={15} />
+                ) : null}
                 {c.name}
               </button>
             </span>
@@ -373,6 +379,8 @@ interface DrillCellProps {
   id?: string;
   hasChildren?: boolean;
   sharePct?: number;
+  service?: string;
+  provider?: string;
   selectedKey: string | null;
   maxValue: number;
 }
@@ -391,10 +399,16 @@ function DrillCell(props: DrillCellProps) {
     hasChildren = false,
     id = "",
     sharePct = 0,
+    service = "",
+    provider = "",
   } = props;
   if (width < 2 || height < 2) return null;
   const opacity = 0.3 + 0.6 * Math.min(1, (cost || 0) / maxValue);
   const selected = selectedKey === id;
+  const hasServiceIcon = Boolean(resolveAwsService(service || name));
+  const hasProviderIcon = !hasServiceIcon && Boolean(provider);
+  const showIcon = (hasServiceIcon || hasProviderIcon) && width > 96 && height > 36;
+  const textX = x + (showIcon ? 26 : 7);
   return (
     <g>
       <rect
@@ -413,12 +427,19 @@ function DrillCell(props: DrillCellProps) {
           {name} · {fmtCurrency(cost)} · {sharePct}%{hasChildren ? " · click to drill" : " · click to focus"}
         </title>
       </rect>
+      {showIcon ? (
+        hasServiceIcon ? (
+          <AwsServiceIcon service={service || name} size={15} x={x + 6} y={y + 7} variant="light" pointerEvents="none" />
+        ) : (
+          <ProviderIcon provider={provider} size={15} x={x + 6} y={y + 7} variant="light" pointerEvents="none" />
+        )
+      ) : null}
       {width > 64 && height > 30 ? (
         <>
-          <text x={x + 7} y={y + 15} fill="#fff" fontSize={11} fontWeight={700} className="pointer-events-none">
+          <text x={textX} y={y + 15} fill="#fff" fontSize={11} fontWeight={700} className="pointer-events-none">
             {name}
           </text>
-          <text x={x + 7} y={y + 29} fill="rgba(255,255,255,0.78)" fontSize={10} className="pointer-events-none">
+          <text x={textX} y={y + 29} fill="rgba(255,255,255,0.78)" fontSize={10} className="pointer-events-none">
             {fmtCurrencyCompact(cost)}
             {hasChildren ? " · ▸" : ""}
           </text>
@@ -536,8 +557,15 @@ function AttributionCard({ anomalies, total }: { anomalies: Anomaly[]; total: nu
               <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
                 <div className="h-full rounded-full bg-amber-500" style={{ width: `${Math.min(100, a.sharePct)}%` }} />
               </div>
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                {a.sharePct < 0.1 ? "<0.1" : a.sharePct.toFixed(1)}% of scope · {fmtDateTime(a.startedAt)} · {a.asset}
+              <p className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+                <span>{a.sharePct < 0.1 ? "<0.1" : a.sharePct.toFixed(1)}% of scope</span>
+                <span>·</span>
+                <span>{fmtDateTime(a.startedAt)}</span>
+                <span>·</span>
+                <span className="inline-flex items-center gap-1">
+                  <AwsServiceIcon service={a.asset} size={13} />
+                  {a.asset}
+                </span>
               </p>
             </div>
           ))
@@ -584,11 +612,18 @@ function NodeTable({ nodes, level, selectedKey, onSelect, onDrill }: { nodes: No
                   className={cn("cursor-pointer border-b hover:bg-muted/40", selectedKey === n.key && "bg-primary/5")}
                 >
                   <td className="px-4 py-2 font-medium">
-                    {n.name}
-                    {level !== "provider" ? (
-                      <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">{n.providerLabel}</span>
-                    ) : null}
-                    {n.hasChildren ? <span className="ml-1 text-[11px] text-primary">▸</span> : null}
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      {level === "provider" ? (
+                        <ProviderIcon provider={n.provider || n.key} size={16} />
+                      ) : level === "service" || level === "asset" ? (
+                        <AwsServiceIcon service={n.service || n.name} size={17} />
+                      ) : null}
+                      <span className="truncate">{n.name}</span>
+                      {level !== "provider" ? (
+                        <span className="text-[11px] font-normal text-muted-foreground">{n.providerLabel}</span>
+                      ) : null}
+                      {n.hasChildren ? <span className="text-[11px] text-primary">▸</span> : null}
+                    </span>
                   </td>
                   <td className="px-4 py-2 text-right font-semibold">{fmtCurrency(n.cost)}</td>
                   <td className="px-4 py-2 text-right text-muted-foreground">{fmtCurrencyCompact(n.cost7d)}</td>

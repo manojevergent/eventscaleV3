@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MetricCard } from "@/components/metric-card";
+import { AwsServiceIcon, AwsServiceLabel, ProviderIcon, resolveAwsService } from "@/components/aws-service-icon";
 import { BarsChart, DonutChart, LoadingChart } from "@/components/charts";
 import { fmtCurrency, fmtCurrencyCompact, fmtDateTime } from "@/lib/format";
 import { useSelectedAccount } from "@/lib/use-account";
@@ -219,10 +220,17 @@ export default function InfrastructurePage() {
                       className="cursor-pointer border-b transition-colors hover:bg-muted/50"
                     >
                       <td className="max-w-[240px] truncate px-4 py-2 font-medium">{a.name}</td>
-                      <td className="px-4 py-2 text-muted-foreground">{a.service}</td>
+                      <td className="px-4 py-2 text-muted-foreground">
+                        <AwsServiceLabel service={a.service} iconSize={16} />
+                      </td>
                       <td className="px-4 py-2"><Badge variant="outline">{a.resourceType}</Badge></td>
                       <td className="px-4 py-2 text-muted-foreground">{a.region}</td>
-                      <td className="px-4 py-2"><Badge variant="secondary">{a.provider}</Badge></td>
+                      <td className="px-4 py-2">
+                        <Badge variant="secondary" className="gap-1">
+                          <ProviderIcon provider={a.provider} size={13} />
+                          {a.provider}
+                        </Badge>
+                      </td>
                       <td className="px-4 py-2 text-right font-semibold">{fmtCurrency(a.estMonthlyCost)}</td>
                     </tr>
                   ))}
@@ -242,11 +250,20 @@ export default function InfrastructurePage() {
             <>
               <DialogHeader>
                 <DialogTitle className="flex items-center gap-2">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/10 text-primary"><Cloud className="h-4 w-4" /></span>
+                  <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/10 text-primary">
+                    {resolveAwsService(drilldown.service) ? (
+                      <AwsServiceIcon service={drilldown.service} size={20} />
+                    ) : (
+                      <Cloud className="h-4 w-4" />
+                    )}
+                  </span>
                   {drilldown.name}
                 </DialogTitle>
-                <DialogDescription>
-                  {drilldown.service} · {drilldown.resourceType} · {drilldown.region} · discovered {fmtDateTime(drilldown.discoveredAt)}
+                <DialogDescription className="flex flex-wrap items-center gap-1">
+                  <AwsServiceIcon service={drilldown.service} size={14} />
+                  <span>
+                    {drilldown.service} · {drilldown.resourceType} · {drilldown.region} · discovered {fmtDateTime(drilldown.discoveredAt)}
+                  </span>
                 </DialogDescription>
               </DialogHeader>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

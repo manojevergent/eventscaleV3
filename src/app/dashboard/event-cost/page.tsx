@@ -20,6 +20,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MetricCard } from "@/components/metric-card";
+import { AwsServiceIcon, AwsServiceLabel, resolveAwsService } from "@/components/aws-service-icon";
 import { BarsChart, DonutChart, LineChartCard, LoadingChart } from "@/components/charts";
 import { CostExplorer, CostExplorerHeader } from "@/components/cost-explorer";
 import { CostDrilldown } from "@/components/cost-drilldown";
@@ -444,14 +445,23 @@ export default function EventCostPage() {
 
               <div className="rounded-md border p-4">
                 <p className="text-sm text-muted-foreground">{debrief.summary}</p>
-                <p className="mt-2 text-sm font-medium">
-                  Top service: <span className="text-foreground">{debrief.topService || debrief.asset || "—"}</span>
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm font-medium">
+                  <span className="inline-flex items-center gap-1.5">
+                    Top service:
+                    <AwsServiceIcon service={debrief.topService || debrief.asset} size={17} />
+                    <span className="text-foreground">{debrief.topService || debrief.asset || "—"}</span>
+                  </span>
                   {debrief.services.length ? (
-                    <span className="ml-2 text-muted-foreground">
-                      ({debrief.services.join(", ")})
+                    <span className="flex flex-wrap items-center gap-1">
+                      {debrief.services.map((s) => (
+                        <Badge key={s} variant="secondary" className="gap-1 font-normal">
+                          <AwsServiceIcon service={s} size={13} />
+                          {s}
+                        </Badge>
+                      ))}
                     </span>
                   ) : null}
-                </p>
+                </div>
               </div>
 
               {debrief.tags.length ? (
@@ -598,8 +608,12 @@ function ForecastCard({ forecast }: { forecast?: Forecast }) {
                   <p className="text-sm font-medium">
                     {w.dayOfWeek} {String(w.hour).padStart(2, "0")}:00 UTC — {TYPE_LABEL[w.eventType] || w.eventType}
                   </p>
-                  <p className="text-xs text-muted-foreground">
-                    {w.region} · {w.asset} · {w.recurrence}× in history
+                  <p className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                    <span>{w.region}</span>
+                    <span>·</span>
+                    <AwsServiceLabel service={w.asset} iconSize={14} />
+                    <span>·</span>
+                    <span>{w.recurrence}× in history</span>
                   </p>
                 </div>
                 <div className="w-24">
@@ -646,12 +660,17 @@ function BreakdownGrid({
         <CardContent>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
             <div className="shrink-0 sm:w-44">
-              <DonutChart data={topServiceDonut} height={180} showLegend={false} />
+              <DonutChart
+                data={topServiceDonut}
+                colors={topServiceDonut.map((d, i) => resolveAwsService(d.name)?.color || ["#2563eb", "#7c3aed", "#059669", "#d97706", "#dc2626", "#0891b2"][i % 6])}
+                height={180}
+                showLegend={false}
+              />
             </div>
             <div className="flex-1 space-y-1.5 pt-1">
-              {byService.slice(0, 6).map((d, i) => (
+              {byService.slice(0, 6).map((d) => (
                 <div key={d.key} className="flex items-center gap-2 text-xs">
-                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: ["#2563eb","#7c3aed","#059669","#d97706","#dc2626","#0891b2"][i % 6] }} />
+                  <AwsServiceIcon service={d.key} size={17} />
                   <span className="flex-1 truncate text-muted-foreground">{d.key}</span>
                   <span className="text-muted-foreground">{d.events} evt</span>
                   <span className="w-14 text-right font-medium">{fmtCurrencyCompact(d.cost)}</span>

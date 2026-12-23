@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { MetricCard } from "@/components/metric-card";
+import { AwsServiceLabel } from "@/components/aws-service-icon";
 import { LoadingChart } from "@/components/charts";
 import { fmtCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -373,7 +374,9 @@ export default function AssetsMappingPage() {
                         </td>
                         <td className="py-2 text-muted-foreground">
                           {a.resourceType}
-                          <span className="block text-[11px]">{a.service}</span>
+                          <span className="block text-[11px]">
+                            <AwsServiceLabel service={a.service} iconSize={13} />
+                          </span>
                         </td>
                         <td className="py-2">
                           {a.customerName ? (

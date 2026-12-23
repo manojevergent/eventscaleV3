@@ -19,6 +19,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MetricCard } from "@/components/metric-card";
+import { AwsServiceIcon, resolveAwsService } from "@/components/aws-service-icon";
 import { BarsChart, LoadingChart } from "@/components/charts";
 import { EventTimeline } from "@/components/event-timeline";
 import { fmtCurrency, fmtCurrencyCompact, fmtDateTime, fmtDurationMin } from "@/lib/format";
@@ -130,6 +131,11 @@ export default function EventsPage() {
       .slice(0, 4);
   }, [selected, events]);
 
+  const selectedAsset = useMemo(
+    () => (selected ? cost?.events.find((e) => e.id === selected.id)?.asset || "" : ""),
+    [selected, cost]
+  );
+
   const active = events.filter((e) => e.status === "active").length;
   const highSeverity = events.filter((e) => e.severity === "high").length;
 
@@ -183,6 +189,15 @@ export default function EventsPage() {
                 </DialogTitle>
                 <DialogDescription>
                   {selected.id} · {selected.region}
+                  {selectedAsset ? (
+                    <>
+                      {" · "}
+                      <span className="inline-flex items-center gap-1 align-middle">
+                        <AwsServiceIcon service={selectedAsset} size={13} />
+                        {selectedAsset}
+                      </span>
+                    </>
+                  ) : null}
                 </DialogDescription>
               </DialogHeader>
 
@@ -399,7 +414,12 @@ function EventCostExplorer({ cost, openDetail }: { cost: CostBreakdown | null; o
             <tbody>
               {drillRows.map((r) => (
                 <tr key={r.key} className="border-b hover:bg-muted/40">
-                  <td className="px-4 py-2 font-medium">{r.key}</td>
+                  <td className="px-4 py-2 font-medium">
+                    <span className="inline-flex items-center gap-1.5">
+                      {dimension === "asset" ? <AwsServiceIcon service={r.key} size={15} /> : null}
+                      {r.key}
+                    </span>
+                  </td>
                   <td className="px-4 py-2 text-right font-semibold">{fmtCurrency(r.cost)}</td>
                   <td className="px-4 py-2 text-right text-muted-foreground">{r.events}</td>
                   <td className="px-4 py-2 text-right text-muted-foreground">{cost.total ? Math.round((r.cost / cost.total) * 100) : 0}%</td>
@@ -438,7 +458,12 @@ function EventCostExplorer({ cost, openDetail }: { cost: CostBreakdown | null; o
                   <tr key={e.id} onClick={() => openDetail(e)} className="cursor-pointer border-b hover:bg-muted/40">
                     <td className="px-4 py-2 font-medium">{e.customer}</td>
                     <td className="px-4 py-2"><Badge variant="outline">{TYPE_LABEL[e.type] || e.type}</Badge></td>
-                    <td className="px-4 py-2 text-muted-foreground">{e.asset}</td>
+                    <td className="px-4 py-2 text-muted-foreground">
+                      <span className="inline-flex items-center gap-1.5">
+                        <AwsServiceIcon service={e.asset} size={14} />
+                        {e.asset}
+                      </span>
+                    </td>
                     <td className="px-4 py-2 text-muted-foreground">{e.region}</td>
                     <td className="px-4 py-2 text-right font-semibold">{fmtCurrency(e.costImpact)}</td>
                     <td className="px-4 py-2 text-right"><Badge variant={STATUS[e.status]?.cls}>{STATUS[e.status]?.label || e.status}</Badge></td>
@@ -465,7 +490,14 @@ function Breadcrumb({ path, onJump, onReset }: { path: TreeNode[]; onJump: (i: n
       {path.map((n, i) => (
         <span key={n.name} className="flex items-center gap-1">
           <span className="text-muted-foreground">/</span>
-          <button onClick={() => onJump(i + 1)} className={cn("cursor-pointer rounded-md px-2 py-1 font-medium", i === path.length - 1 ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted")}>
+          <button
+            onClick={() => onJump(i + 1)}
+            className={cn(
+              "cursor-pointer inline-flex items-center gap-1.5 rounded-md px-2 py-1 font-medium",
+              i === path.length - 1 ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted"
+            )}
+          >
+            {resolveAwsService(n.name) ? <AwsServiceIcon service={n.name} size={15} /> : null}
             {n.name}
           </button>
         </span>
@@ -493,15 +525,19 @@ function TreemapCell(props: TreemapCellProps) {
   const py = y ?? 0;
   const color = DRILL_COLORS[Math.min(depth ?? 0, DRILL_COLORS.length - 1)] || "#64748b";
   const opacity = 0.22 + 0.58 * Math.min(1, (value || 0) / (maxValue || 1));
+  const hasIcon = Boolean(resolveAwsService(name));
+  const showIcon = hasIcon && width > 88 && height > 32;
+  const textX = px + (showIcon ? 25 : 6);
   return (
     <g>
       <rect x={px} y={py} width={width} height={height} fill={color} fillOpacity={opacity} className="cursor-pointer" />
+      {showIcon ? <AwsServiceIcon service={name} size={14} x={px + 6} y={py + 6} variant="light" pointerEvents="none" /> : null}
       {width > 56 && height > 26 ? (
         <>
-          <text x={px + 6} y={py + 15} fill="#fff" fontSize={11} fontWeight={700} className="pointer-events-none">
+          <text x={textX} y={py + 15} fill="#fff" fontSize={11} fontWeight={700} className="pointer-events-none">
             {name}
           </text>
-          <text x={px + 6} y={py + 30} fill="rgba(255,255,255,0.75)" fontSize={10} className="pointer-events-none">
+          <text x={textX} y={py + 30} fill="rgba(255,255,255,0.75)" fontSize={10} className="pointer-events-none">
             {value != null ? fmtCurrencyCompact(value) : ""}
             {props.events != null ? ` · ${props.events} evt` : ""}
           </text>

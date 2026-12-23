@@ -6,6 +6,7 @@ import Link from "next/link";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { MetricCard } from "@/components/metric-card";
+import { AwsServiceLabel } from "@/components/aws-service-icon";
 import { EmptyChart, HeatmapChart, LoadingChart, ScatterQuadrant, WaterfallChart, TrendChart } from "@/components/charts";
 import { FetchError } from "@/components/fetch-error";
 import { SetTitle } from "@/components/set-title";
@@ -202,7 +203,10 @@ export default function CostInsightsPage() {
                     <div key={a.id} className="flex items-center justify-between rounded-lg border p-2.5 transition-colors hover:bg-muted/40">
                       <div className="min-w-0">
                         <p className="truncate text-sm font-medium">{a.name}</p>
-                        <p className="text-xs text-muted-foreground">{a.service} · {a.region}</p>
+                        <p className="flex items-center gap-1 text-xs text-muted-foreground">
+                          <AwsServiceLabel service={a.service} iconSize={14} />
+                          <span>· {a.region}</span>
+                        </p>
                       </div>
                       <div className="text-right">
                         <p className="text-sm font-semibold text-red-600 tabular-nums">{fmtCurrency(a.wasted30d)}</p>

@@ -4,7 +4,8 @@ import React, { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { fmtCurrency } from "@/lib/format";
-import { Sparkles, Server, Cloud, Database, Cpu } from "lucide-react";
+import { Sparkles, Server } from "lucide-react";
+import { AwsServiceIcon, resolveAwsService } from "@/components/aws-service-icon";
 
 interface ConstellationNode {
   id: string;
@@ -63,7 +64,11 @@ export function CostConstellation() {
                       : "bg-primary/10 border-2 border-primary/30 text-primary"
                   }`}
                 >
-                  <Server className="h-4 w-4 shrink-0" />
+                  {resolveAwsService(n.service) ? (
+                    <AwsServiceIcon service={n.service} size={18} variant="solid" />
+                  ) : (
+                    <Server className="h-4 w-4 shrink-0" />
+                  )}
                   <span className="text-[10px] font-bold truncate max-w-[70px]">{n.name}</span>
                   <span className="text-[9px] font-mono opacity-80">{fmtCurrency(n.cost)}</span>
                 </div>
@@ -74,8 +79,11 @@ export function CostConstellation() {
 
         {selectedNode && (
           <div className="mt-4 flex items-center justify-between rounded-lg border bg-muted/40 p-3 text-sm">
-            <div>
-              <span className="font-semibold">{selectedNode.name}</span> ({selectedNode.service}) — Spend: <span className="font-mono font-bold">{fmtCurrency(selectedNode.cost)}</span>
+            <div className="flex items-center gap-2">
+              <AwsServiceIcon service={selectedNode.service} size={17} />
+              <span>
+                <span className="font-semibold">{selectedNode.name}</span> ({selectedNode.service}) — Spend: <span className="font-mono font-bold">{fmtCurrency(selectedNode.cost)}</span>
+              </span>
             </div>
             <Badge variant={selectedNode.status === "critical" ? "destructive" : "secondary"}>
               {selectedNode.status}

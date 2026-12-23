@@ -11,6 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { DateTimeRangePicker } from "@/components/date-time-range-picker";
 import { PlannedEventInsightsPanel, type EventInsightData } from "@/components/planned-event-insights";
 import { PlannedEventsCalendarView } from "@/components/planned-events-calendar-view";
+import { AwsServiceIcon, AwsServiceLabel, resolveAwsService } from "@/components/aws-service-icon";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -2118,7 +2119,11 @@ export default function PlannedEventsPage() {
                                         <div key={i} className="rounded-lg border bg-background p-3 space-y-2 shadow-sm">
                                           <div className="flex items-center justify-between">
                                             <span className="text-xs font-semibold flex items-center gap-1.5 truncate">
-                                              <Layers className="h-3.5 w-3.5 text-primary shrink-0" />
+                                              {resolveAwsService(sb.service) ? (
+                                                <AwsServiceIcon service={sb.service} size={17} />
+                                              ) : (
+                                                <Layers className="h-3.5 w-3.5 text-primary shrink-0" />
+                                              )}
                                               <span className="truncate">{sb.service}</span>
                                             </span>
                                             <Badge variant="outline" className="text-[10px] font-mono shrink-0">
@@ -2170,7 +2175,7 @@ export default function PlannedEventsPage() {
                                                 <span className="text-muted-foreground truncate max-w-[150px]">({asset.resourceId})</span>
                                               </div>
                                               <div className="flex items-center gap-3 shrink-0 text-muted-foreground">
-                                                <span>{asset.service}</span>
+                                                <AwsServiceLabel service={asset.service} iconSize={13} />
                                                 <span>{asset.resourceType}</span>
                                                 <span>{asset.region}</span>
                                                 <span className="tabular-nums w-[5.5rem] text-right">{fmtHourly(asset.hourlyUsd)}/hr</span>

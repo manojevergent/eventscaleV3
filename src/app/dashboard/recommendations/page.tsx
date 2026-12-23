@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/metric-card";
+import { AwsServiceIcon } from "@/components/aws-service-icon";
 import { BarsChart, LoadingChart } from "@/components/charts";
 import { ThreeDimensionalBarChart } from "@/components/ui/3d-bars-chart";
 import { fmtCurrency, fmtCurrencyCompact } from "@/lib/format";
@@ -159,8 +160,14 @@ export default function RecommendationsPage() {
                           {st === "applied" ? <Badge variant="default">applied</Badge> : null}
                         </div>
                         <p className="mt-0.5 text-xs text-muted-foreground">{r.description}</p>
-                        <p className="mt-1.5 text-[11px] text-muted-foreground">
-                          {r.resourceType} · {r.service} · {r.accountName} · {r.region}
+                        <p className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+                          <span>{r.resourceType}</span>
+                          <span>·</span>
+                          <span className="inline-flex items-center gap-1">
+                            <AwsServiceIcon service={r.service} size={13} />
+                            {r.service}
+                          </span>
+                          <span>· {r.accountName} · {r.region}</span>
                         </p>
                       </div>
                       <div className="shrink-0 text-right">

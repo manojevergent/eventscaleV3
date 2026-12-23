@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MetricCard } from "@/components/metric-card";
+import { AwsServiceIcon, AwsServiceLabel, ProviderIcon, resolveAwsService } from "@/components/aws-service-icon";
 import { BarsChart, DonutChart, LoadingChart, TrendChart } from "@/components/charts";
 import { fmtCurrency, fmtCurrencyCompact, fmtDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -221,8 +222,15 @@ export default function AssetsCostPage() {
                         <p className="max-w-[220px] truncate font-medium">{a.name}</p>
                         <p className="font-mono text-[10px] text-muted-foreground">{a.resourceId}</p>
                       </td>
-                      <td className="px-4 py-2"><Badge variant="secondary">{PROVIDER_LABEL[a.provider] || a.provider}</Badge></td>
-                      <td className="px-4 py-2 text-muted-foreground">{a.service}</td>
+                      <td className="px-4 py-2">
+                        <Badge variant="secondary" className="gap-1">
+                          <ProviderIcon provider={a.provider} size={13} />
+                          {PROVIDER_LABEL[a.provider] || a.provider}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-2 text-muted-foreground">
+                        <AwsServiceLabel service={a.service} iconSize={16} />
+                      </td>
                       <td className="px-4 py-2 text-muted-foreground">{a.region}</td>
                       <td className="px-4 py-2 text-right text-muted-foreground">{fmtCurrencyCompact(a.estMonthlyCost)}</td>
                       <td className="px-4 py-2 text-right font-semibold">{fmtCurrency(a.cost30d)}</td>
@@ -264,11 +272,20 @@ export default function AssetsCostPage() {
             <>
               <DialogHeader>
                 <DialogTitle className="flex items-center gap-2">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/10 text-primary"><Server className="h-4 w-4" /></span>
+                  <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/10 text-primary">
+                    {resolveAwsService(selected.asset.service) ? (
+                      <AwsServiceIcon service={selected.asset.service} size={20} />
+                    ) : (
+                      <Server className="h-4 w-4" />
+                    )}
+                  </span>
                   {selected.asset.name}
                 </DialogTitle>
-                <DialogDescription>
-                  {selected.asset.service} · {selected.asset.resourceType} · {selected.asset.region} · {selected.asset.accountName || selected.asset.accountId}
+                <DialogDescription className="flex flex-wrap items-center gap-1">
+                  <AwsServiceIcon service={selected.asset.service} size={14} />
+                  <span>
+                    {selected.asset.service} · {selected.asset.resourceType} · {selected.asset.region} · {selected.asset.accountName || selected.asset.accountId}
+                  </span>
                 </DialogDescription>
               </DialogHeader>
 

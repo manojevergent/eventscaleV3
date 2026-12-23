@@ -17,6 +17,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MetricCard } from "@/components/metric-card";
+import { AwsServiceIcon, AwsServiceLabel, resolveAwsService } from "@/components/aws-service-icon";
 import { BarsChart, LoadingChart, TrendChart } from "@/components/charts";
 import { fmtCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -272,7 +273,9 @@ export default function CapacityPage() {
                 {shownAssets.slice(0, 20).map((a) => (
                   <tr key={a.key} className="border-b hover:bg-muted/40">
                     <td className="px-4 py-2 font-medium">{a.name}</td>
-                    <td className="px-4 py-2 text-muted-foreground">{a.service}</td>
+                    <td className="px-4 py-2 text-muted-foreground">
+                      <AwsServiceLabel service={a.service} iconSize={16} />
+                    </td>
                     <td className="px-4 py-2 text-muted-foreground">{a.region}</td>
                     <td className="px-4 py-2">
                       <UtilBar value={a.utilization} />
@@ -321,7 +324,10 @@ export default function CapacityPage() {
                   <tr key={p.assetKey} onClick={() => setPlan(p)} className="cursor-pointer border-b hover:bg-muted/40">
                     <td className="px-4 py-2">
                       <p className="font-medium">{p.name}</p>
-                      <p className="text-xs text-muted-foreground">{p.service} · {p.region}</p>
+                      <p className="flex items-center gap-1 text-xs text-muted-foreground">
+                        <AwsServiceLabel service={p.service} iconSize={14} />
+                        <span>· {p.region}</span>
+                      </p>
                     </td>
                     <td className="px-4 py-2">
                       <Badge variant={p.risk === "critical" ? "destructive" : "default"} className="gap-1">
@@ -352,7 +358,12 @@ export default function CapacityPage() {
             <>
               <DialogHeader>
                 <DialogTitle className="flex items-center gap-2">
-                  <Scale className="h-5 w-5 text-primary" /> {ACTION_LABEL[plan.action]} — {plan.name}
+                  {resolveAwsService(plan.service) ? (
+                    <AwsServiceIcon service={plan.service} size={21} />
+                  ) : (
+                    <Scale className="h-5 w-5 text-primary" />
+                  )}
+                  {ACTION_LABEL[plan.action]} — {plan.name}
                   <Badge variant={plan.risk === "critical" ? "destructive" : "default"}>{RISK[plan.risk].label}</Badge>
                 </DialogTitle>
               </DialogHeader>

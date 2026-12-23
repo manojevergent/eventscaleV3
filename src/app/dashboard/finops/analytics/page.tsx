@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Gauge, TrendingUp, Calendar, Zap, AlertTriangle, ArrowUpRight, ArrowDownRight, RefreshCw } from "lucide-react";
 import { fmtCurrency, fmtCurrencyCompact } from "@/lib/format";
+import { AwsServiceIcon, AwsServiceLabel } from "@/components/aws-service-icon";
 import { CostConstellation } from "@/components/cost-constellation";
 import { RightSizingSimulator } from "@/components/right-sizing-simulator";
 
@@ -141,7 +142,9 @@ export default function FinOpsAnalyticsPage() {
               <tbody>
                 {(data?.velocity || []).map((v, i) => (
                   <tr key={i} className="border-b last:border-0 hover:bg-muted/40">
-                    <td className="py-3 font-medium">{v.service}</td>
+                    <td className="py-3 font-medium">
+                      <AwsServiceLabel service={v.service} iconSize={16} />
+                    </td>
                     <td className="py-3 text-right">{fmtCurrency(v.currentSpend7d)}</td>
                     <td className="py-3 text-right text-muted-foreground">{fmtCurrency(v.previousSpend7d)}</td>
                     <td className={`py-3 text-right font-semibold flex items-center justify-end gap-1 ${v.velocityPct > 0 ? "text-red-500" : "text-emerald-500"}`}>
@@ -177,7 +180,10 @@ export default function FinOpsAnalyticsPage() {
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
                     <span className="font-semibold">{r.name}</span>
-                    <Badge variant="outline">{r.service}</Badge>
+                    <Badge variant="outline" className="gap-1">
+                      <AwsServiceIcon service={r.service} size={13} />
+                      {r.service}
+                    </Badge>
                   </div>
                   <p className="text-xs text-muted-foreground">{r.currentInstanceType} → <span className="font-medium text-emerald-600">{r.recommendedInstanceType}</span> ({r.region})</p>
                   <p className="text-xs text-muted-foreground">{r.reason}</p>

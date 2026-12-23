@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MetricCard } from "@/components/metric-card";
+import { AwsServiceIcon } from "@/components/aws-service-icon";
 import { BarsChart, LoadingChart } from "@/components/charts";
 import { fmtCurrency, fmtDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -235,8 +236,12 @@ export default function CorrelationPage() {
                     <tr key={e.id} onClick={() => setSelected(e)} className="cursor-pointer border-b hover:bg-muted/40">
                       <td className="px-4 py-2">
                         <p className="font-medium">{e.customer}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {TYPE_LABEL[e.type] || e.type} · {e.region} · {fmtDateTime(e.startedAt)}
+                        <p className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                          <span>{TYPE_LABEL[e.type] || e.type} · {e.region} · {fmtDateTime(e.startedAt)}</span>
+                          {e.services.slice(0, 4).map((s) => (
+                            <AwsServiceIcon key={s} service={s} size={13} />
+                          ))}
+                          {e.services.length > 4 ? <span className="text-[10px]">+{e.services.length - 4}</span> : null}
                         </p>
                       </td>
                       <td className="px-4 py-2">
@@ -338,9 +343,21 @@ export default function CorrelationPage() {
                 <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
                   <div className="h-full rounded-full bg-emerald-500" style={{ width: selected.confidence + "%" }} />
                 </div>
-                <p className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <Zap className="h-3.5 w-3.5" /> Services measured: {selected.services.length ? selected.services.join(", ") : "region-wide"}
-                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Zap className="h-3.5 w-3.5" /> Services measured:
+                  </span>
+                  {selected.services.length ? (
+                    selected.services.map((s) => (
+                      <Badge key={s} variant="outline" className="gap-1 font-normal">
+                        <AwsServiceIcon service={s} size={13} />
+                        {s}
+                      </Badge>
+                    ))
+                  ) : (
+                    <span>region-wide</span>
+                  )}
+                </div>
               </div>
             </>
           ) : null}

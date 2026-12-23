@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { fmtCurrency } from "@/lib/format";
+import { AwsServiceIcon, ProviderIcon, resolveAwsService, resolveProvider } from "@/components/aws-service-icon";
 
 interface BarItem {
   name: string;
@@ -36,7 +37,12 @@ export function ThreeDimensionalBarChart({
     <div className="relative w-full flex flex-col items-center justify-end overflow-hidden" style={{ height }}>
       {/* Tooltip */}
       {hoveredIndex !== null && data[hoveredIndex] && (
-        <div className="absolute top-0 z-10 rounded-md border bg-popover px-3 py-1.5 text-xs shadow-md animate-fade-in text-popover-foreground">
+        <div className="absolute top-0 z-10 flex items-center gap-1.5 rounded-md border bg-popover px-3 py-1.5 text-xs shadow-md animate-fade-in text-popover-foreground">
+          {resolveAwsService(data[hoveredIndex].name) ? (
+            <AwsServiceIcon service={data[hoveredIndex].name} size={15} />
+          ) : resolveProvider(data[hoveredIndex].name) ? (
+            <ProviderIcon provider={data[hoveredIndex].name} size={15} />
+          ) : null}
           <span className="font-semibold">{data[hoveredIndex].name}</span>:{" "}
           <span className="font-mono font-bold text-emerald-600">{format(data[hoveredIndex].value)}/mo</span>
         </div>
@@ -87,8 +93,13 @@ export function ThreeDimensionalBarChart({
               </svg>
 
               {/* Label */}
-              <span className="mt-2 text-[10px] font-medium text-muted-foreground truncate max-w-[65px] text-center" title={item.name}>
-                {item.name}
+              <span className="mt-2 flex max-w-[86px] items-center justify-center gap-1 text-center" title={item.name}>
+                {resolveAwsService(item.name) ? (
+                  <AwsServiceIcon service={item.name} size={14} />
+                ) : resolveProvider(item.name) ? (
+                  <ProviderIcon provider={item.name} size={14} />
+                ) : null}
+                <span className="truncate text-[10px] font-medium text-muted-foreground">{item.name}</span>
               </span>
             </div>
           );

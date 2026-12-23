@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Maximize2, MousePointer2, RotateCcw, ZoomOut } from "lucide-react";
+import { AwsServiceIcon, resolveAwsService } from "@/components/aws-service-icon";
 import { cn } from "@/lib/utils";
 import { fmtCompact, fmtCurrency, fmtCurrencyCompact, fmtDateTime } from "@/lib/format";
 
@@ -611,10 +612,13 @@ function ExplorerChart({ data, view, full, hover, onHover, onZoom, onSelectEvent
                         disabled={!onSelectEvent}
                         className="flex w-full items-start gap-2 rounded-md border bg-background/70 p-1.5 text-left transition-colors hover:bg-muted disabled:cursor-default"
                       >
-                        <span
-                          className="mt-1 h-2 w-2 shrink-0 rounded-full"
-                          style={{ background: SEVERITY_COLOR[ev.severity] || "#64748b" }}
-                        />
+                        <span className="mt-1 flex shrink-0 items-center gap-1">
+                          <span
+                            className="h-2 w-2 rounded-full"
+                            style={{ background: SEVERITY_COLOR[ev.severity] || "#64748b" }}
+                          />
+                          {resolveAwsService(ev.asset) ? <AwsServiceIcon service={ev.asset} size={14} /> : null}
+                        </span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate font-medium text-foreground">
                             {ev.customer} · {ev.type.replace(/-/g, " ")}
@@ -707,6 +711,22 @@ function ExplorerFooter({ data, hover }: { data: ExplorerPayload; hover: Point |
         />
         <FooterStat label="Hovered" value={hover ? fmtCurrency(hover.cost) : "—"} sub={hover ? fmtBucketTime(hover.time, data.bucket) : "hover a bar"} />
       </div>
+      {(data.byService || []).length ? (
+        <div className="rounded-lg border p-3">
+          <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Spend by service</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {data.byService.slice(0, 10).map((s) => (
+              <span key={s.service} className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs">
+                <AwsServiceIcon service={s.service} size={15} />
+                <span className="font-medium">{s.service}</span>
+                <span className="text-muted-foreground">
+                  {fmtCurrencyCompact(s.cost)} · {s.sharePct}%
+                </span>
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : null}
       {(data.byCustomer || []).length ? (
         <div className="rounded-lg border p-3">
           <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Spend by mapped customer</p>

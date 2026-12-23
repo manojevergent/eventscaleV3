@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ShieldAlert, FileText, GitBranch, PieChart, Tag, RefreshCw, CheckCircle2, AlertOctagon } from "lucide-react";
 import { fmtCurrency, fmtCurrencyCompact } from "@/lib/format";
+import { AwsServiceIcon } from "@/components/aws-service-icon";
 
 interface RootCausePath {
   traceId: string;
@@ -166,7 +167,10 @@ export default function FinOpsGovernancePage() {
                 <div key={i} className="flex items-center justify-between text-sm border-b pb-2 last:border-0">
                   <div>
                     <p className="font-medium">{c.tenantName}</p>
-                    <p className="text-xs text-muted-foreground">{c.service} ({c.consumedMetricSharePct}% consumption)</p>
+                    <p className="flex items-center gap-1 text-xs text-muted-foreground">
+                      <AwsServiceIcon service={c.service} size={14} />
+                      <span>{c.service} ({c.consumedMetricSharePct}% consumption)</span>
+                    </p>
                   </div>
                   <span className="font-mono font-semibold">{fmtCurrency(c.allocatedCostUsd)}</span>
                 </div>
@@ -191,7 +195,10 @@ export default function FinOpsGovernancePage() {
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-xs font-semibold">{p.traceId.slice(0, 10)}...</span>
-                    <Badge variant="outline">{p.service}</Badge>
+                    <Badge variant="outline" className="gap-1">
+                      <AwsServiceIcon service={p.service} size={13} />
+                      {p.service}
+                    </Badge>
                     <span className="text-xs text-muted-foreground">{p.operation} ({p.durationMs}ms)</span>
                   </div>
                   <p className="text-xs text-amber-600 font-medium">⚠️ {p.correlatedAnomaly}</p>
