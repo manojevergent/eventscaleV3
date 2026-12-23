@@ -344,7 +344,7 @@ export default function EventCostPage() {
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <CostExplorer />
+              <CostExplorer onSelectEvent={setSelected} />
             </CardContent>
           </Card>
 

@@ -80,7 +80,7 @@ const SEVERITY_COLOR: Record<string, string> = {
 const M = { top: 18, right: 12, bottom: 26, left: 54 };
 const BRUSH_H = 44;
 
-export function CostExplorer() {
+export function CostExplorer({ onSelectEvent }: { onSelectEvent?: (eventId: string) => void } = {}) {
   const now = useRef(Date.now()).current;
   const [full] = useState<{ from: number; to: number }>({ from: now - 90 * 86400000, to: now });
   const [view, setView] = useState<{ from: number; to: number }>({ from: now - 30 * 86400000, to: now });
@@ -221,6 +221,7 @@ export function CostExplorer() {
             hover={hover}
             onHover={setHover}
             onZoom={clampView}
+            onSelectEvent={onSelectEvent}
           />
           {loading && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-lg bg-background/50 backdrop-blur-[1px]">
@@ -252,11 +253,13 @@ interface ChartProps {
   hover: Point | null;
   onHover: (p: Point | null) => void;
   onZoom: (from: number, to: number) => void;
+  onSelectEvent?: (eventId: string) => void;
 }
 
-function ExplorerChart({ data, view, full, hover, onHover, onZoom }: ChartProps) {
+function ExplorerChart({ data, view, full, hover, onHover, onZoom, onSelectEvent }: ChartProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 900, h: 320 });
+  const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
   const dragRef = useRef<{ x0: number; moving: boolean } | null>(null);
   const brushRef = useRef<{ mode: "pan" | "resize-l" | "resize-r" | "jump"; x0: number; from0: number; to0: number } | null>(null);
 
@@ -343,6 +346,8 @@ function ExplorerChart({ data, view, full, hover, onHover, onZoom }: ChartProps)
   const onMainMouseDown = (e: React.MouseEvent) => {
     dragRef.current = { x0: e.nativeEvent.offsetX, moving: false };
     setSel(null);
+    onHover(null);
+    setHoverPos(null);
   };
   const onMainMouseMove = (e: React.MouseEvent) => {
     const px = e.nativeEvent.offsetX;
@@ -357,6 +362,7 @@ function ExplorerChart({ data, view, full, hover, onHover, onZoom }: ChartProps)
         return Math.abs(x(ptMs) - px) <= Math.max(barW / 2, 3);
       });
       onHover(p || null);
+      setHoverPos(p ? { x: px, y: e.nativeEvent.offsetY } : null);
     }
   };
   const onMainMouseUp = () => {
@@ -367,10 +373,30 @@ function ExplorerChart({ data, view, full, hover, onHover, onZoom }: ChartProps)
     setSel(null);
   };
   const onMainMouseLeave = () => {
+    if (dragRef.current) {
+      dragRef.current = null;
+      setSel(null);
+    }
+  };
+  const clearHover = () => {
     dragRef.current = null;
     setSel(null);
     onHover(null);
+    setHoverPos(null);
   };
+
+  const hoverStartMs = hover ? new Date(hover.time).getTime() : 0;
+  const hoverEndMs = hoverStartMs + data.bucketMs;
+  const hoveredEvents = hover
+    ? data.events.filter((ev) => {
+        const s = new Date(ev.startedAt).getTime();
+        const e = ev.endedAt ? new Date(ev.endedAt).getTime() : Date.now();
+        return s < hoverEndMs && e > hoverStartMs;
+      })
+    : [];
+  const tooltipWidth = 288;
+  const tooltipLeft = hoverPos ? Math.min(Math.max(8, hoverPos.x + 14), Math.max(8, size.w - tooltipWidth - 8)) : 8;
+  const tooltipTop = hoverPos ? (hoverPos.y > size.h * 0.55 ? Math.max(8, hoverPos.y - 190) : Math.min(size.h - 120, hoverPos.y + 14)) : 8;
 
   // ---- Brush handlers ----
   const onBrushMouseDown = (e: React.MouseEvent) => {
@@ -425,7 +451,7 @@ function ExplorerChart({ data, view, full, hover, onHover, onZoom }: ChartProps)
       </div>
 
       <div className="px-2 pt-2">
-        <div ref={wrapRef} className="relative cursor-crosshair select-none overflow-hidden">
+        <div ref={wrapRef} className="relative cursor-crosshair select-none" onMouseLeave={clearHover}>
           <svg
             width={size.w}
             height={size.h}
@@ -433,7 +459,6 @@ function ExplorerChart({ data, view, full, hover, onHover, onZoom }: ChartProps)
             onMouseDown={onMainMouseDown}
             onMouseMove={onMainMouseMove}
             onMouseUp={onMainMouseUp}
-            onMouseLeave={onMainMouseLeave}
             onDoubleClick={() => onZoom(fFrom, fTo)}
           >
             {/* y grid */}
@@ -473,11 +498,7 @@ function ExplorerChart({ data, view, full, hover, onHover, onZoom }: ChartProps)
                   rx={1.5}
                   fill={inSel ? "#2563eb" : "hsl(var(--primary) / 0.8)"}
                   opacity={inSel ? 0.95 : 0.7}
-                >
-                  <title>
-                    {fmtBucketTime(p.time, data.bucket)} · {fmtCurrency(p.cost)}
-                  </title>
-                </rect>
+                />
               );
             })}
 
@@ -548,6 +569,55 @@ function ExplorerChart({ data, view, full, hover, onHover, onZoom }: ChartProps)
               </text>
             </g>
           </svg>
+          {hover && hoverPos ? (
+            <div
+              className="pointer-events-auto absolute z-20 rounded-lg border bg-card/95 p-3 text-xs shadow-xl backdrop-blur-md"
+              style={{ left: tooltipLeft, top: tooltipTop, width: tooltipWidth }}
+              onMouseEnter={() => onHover(hover)}
+            >
+              <div className="flex items-center justify-between gap-2 border-b pb-1.5">
+                <span className="font-semibold text-foreground">{fmtBucketTime(hover.time, data.bucket)}</span>
+                <span className="font-mono font-semibold text-foreground">{fmtCurrency(hover.cost)}</span>
+              </div>
+              {hoveredEvents.length > 0 ? (
+                <div className="mt-2 space-y-1.5">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Events on this {data.bucket === "day" ? "day" : "bucket"} ({hoveredEvents.length})
+                  </p>
+                  <div className="max-h-44 space-y-1 overflow-y-auto pr-1">
+                    {hoveredEvents.map((ev) => (
+                      <button
+                        key={ev.eventId}
+                        type="button"
+                        onClick={() => onSelectEvent?.(ev.eventId)}
+                        disabled={!onSelectEvent}
+                        className="flex w-full items-start gap-2 rounded-md border bg-background/70 p-1.5 text-left transition-colors hover:bg-muted disabled:cursor-default"
+                      >
+                        <span
+                          className="mt-1 h-2 w-2 shrink-0 rounded-full"
+                          style={{ background: SEVERITY_COLOR[ev.severity] || "#64748b" }}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium text-foreground">
+                            {ev.customer} · {ev.type.replace(/-/g, " ")}
+                          </span>
+                          <span className="block truncate text-[10px] text-muted-foreground">
+                            {fmtDateTime(ev.startedAt)}
+                            {ev.endedAt ? ` – ${fmtDateTime(ev.endedAt)}` : ""}
+                          </span>
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] font-semibold text-foreground">
+                          {fmtCurrency(ev.incrementalCost)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-2 text-[11px] text-muted-foreground">No linked events in this bucket.</p>
+              )}
+            </div>
+          ) : null}
         </div>
       </div>
     </div>
