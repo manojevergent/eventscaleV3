@@ -72,6 +72,10 @@ export default function SubscriptionsPage() {
         <CardContent>
           {loading ? (
             <LoadingChart height={200} />
+          ) : contracts.length === 0 ? (
+            <p className="py-10 text-center text-sm text-muted-foreground">
+              No active subscription contracts. Real customer contracts will appear here when invoices or subscription data are imported.
+            </p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">

@@ -518,6 +518,8 @@ export async function getBillingOverview(): Promise<BillingOverview> {
 }
 
 export async function listContracts(): Promise<{ contracts: Contract[]; summary: { active: number; mrr: number; annualCommitment: number; expiring: number } }> {
+  // Only build contracts for customers that actually have invoices in the
+  // current billing period. Never synthesize demo customer contracts.
   const invoices = await listInvoices({ limit: 100000 });
   const active = invoices.filter((i) => i.status !== "void");
   const periods = billingPeriods();
@@ -525,34 +527,30 @@ export async function listContracts(): Promise<{ contracts: Contract[]; summary:
   const cur = active.filter((i) => i.period === curP);
   const curByCust = groupBy(cur, "customer");
 
-  const contracts: Contract[] = Object.entries(CONTRACT_META)
-    .filter(([name]) => name !== "Hooli")
-    .map(([name, meta]) => {
-      const rows = curByCust[name] || [];
-      const baseFee = PLANS[meta.plan].base;
+  const contracts: Contract[] = Object.entries(curByCust)
+    .map(([name, rows]) => {
+      const baseFee = round2(rows.reduce((a, i) => a + i.planFee, 0));
       const usageFee = round2(rows.reduce((a, i) => a + i.usageFee, 0));
-      const mrr = baseFee + usageFee;
-      const renewal = addMonths(meta.start, meta.termMonths);
-      const days = daysUntil(renewal);
-      const status: Contract["status"] = days <= 30 ? "renewing" : days <= 90 ? "upcoming" : "active";
-      const commitment = baseFee * 12;
+      const mrr = round2(baseFee + usageFee);
+      const commitment = round2(baseFee * 12);
       const spent = active.filter((i) => i.customer === name).reduce((a, i) => a + i.planFee + i.usageFee, 0);
+      const start = rows[0]?.period ? `${rows[0].period}-01` : "";
       return {
         name,
-        plan: meta.plan,
-        region: meta.region,
+        plan: "Live",
+        region: "-",
         baseFee,
         usageFee,
-        mrr: round2(mrr),
-        termMonths: meta.termMonths,
-        start: meta.start,
-        renewal,
-        daysToRenewal: days,
-        status,
+        mrr,
+        termMonths: 0,
+        start,
+        renewal: "",
+        daysToRenewal: 0,
+        status: "active" as const,
         commitment,
         commitmentProgress: Math.round((spent / Math.max(1, commitment)) * 100),
-        autoPay: meta.autoPay,
-        paymentMethod: meta.paymentMethod,
+        autoPay: false,
+        paymentMethod: "-",
         currency: "USD",
       };
     })
@@ -564,7 +562,7 @@ export async function listContracts(): Promise<{ contracts: Contract[]; summary:
       active: contracts.length,
       mrr: round2(contracts.reduce((a, c) => a + c.mrr, 0)),
       annualCommitment: round2(contracts.reduce((a, c) => a + c.commitment, 0)),
-      expiring: contracts.filter((c) => c.daysToRenewal <= 60).length,
+      expiring: 0,
     },
   };
 }
