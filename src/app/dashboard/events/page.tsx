@@ -534,10 +534,10 @@ function TreemapCell(props: TreemapCellProps) {
       {showIcon ? <AwsServiceIcon service={name} size={14} x={px + 6} y={py + 6} variant="light" pointerEvents="none" /> : null}
       {width > 56 && height > 26 ? (
         <>
-          <text x={textX} y={py + 15} fill="#fff" fontSize={11} fontWeight={700} className="pointer-events-none">
+          <text x={textX} y={py + 15} fill="#fff" stroke="none" fontSize={11} fontWeight={700} className="pointer-events-none">
             {name}
           </text>
-          <text x={textX} y={py + 30} fill="rgba(255,255,255,0.75)" fontSize={10} className="pointer-events-none">
+          <text x={textX} y={py + 30} fill="rgba(255,255,255,0.75)" stroke="none" fontSize={10} className="pointer-events-none">
             {value != null ? fmtCurrencyCompact(value) : ""}
             {props.events != null ? ` · ${props.events} evt` : ""}
           </text>

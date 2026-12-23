@@ -333,7 +333,7 @@ export function CostDrilldown() {
                 aspectRatio={4 / 3}
                 stroke="hsl(var(--card))"
                 onClick={(node) => node && drillInto(node as unknown as Node)}
-                content={<DrillCell selectedKey={selectedKey} maxValue={maxValue} />}
+                content={<DrillCell selectedKey={selectedKey} maxValue={maxValue} level={level} />}
               />
             </ResponsiveContainer>
           ) : (
@@ -381,6 +381,7 @@ interface DrillCellProps {
   sharePct?: number;
   service?: string;
   provider?: string;
+  level?: Level;
   selectedKey: string | null;
   maxValue: number;
 }
@@ -401,13 +402,14 @@ function DrillCell(props: DrillCellProps) {
     sharePct = 0,
     service = "",
     provider = "",
+    level = "provider",
   } = props;
   if (width < 2 || height < 2) return null;
   const opacity = 0.3 + 0.6 * Math.min(1, (cost || 0) / maxValue);
   const selected = selectedKey === id;
-  const hasServiceIcon = Boolean(resolveAwsService(service || name));
-  const hasProviderIcon = !hasServiceIcon && Boolean(provider);
-  const showIcon = (hasServiceIcon || hasProviderIcon) && width > 96 && height > 36;
+  const showServiceIcon = (level === "service" || level === "asset") && Boolean(resolveAwsService(service || name));
+  const showProviderIcon = level === "provider" && Boolean(provider);
+  const showIcon = (showServiceIcon || showProviderIcon) && width > 96 && height > 36;
   const textX = x + (showIcon ? 26 : 7);
   return (
     <g>
@@ -428,7 +430,7 @@ function DrillCell(props: DrillCellProps) {
         </title>
       </rect>
       {showIcon ? (
-        hasServiceIcon ? (
+        showServiceIcon ? (
           <AwsServiceIcon service={service || name} size={15} x={x + 6} y={y + 7} variant="light" pointerEvents="none" />
         ) : (
           <ProviderIcon provider={provider} size={15} x={x + 6} y={y + 7} variant="light" pointerEvents="none" />
@@ -436,10 +438,10 @@ function DrillCell(props: DrillCellProps) {
       ) : null}
       {width > 64 && height > 30 ? (
         <>
-          <text x={textX} y={y + 15} fill="#fff" fontSize={11} fontWeight={700} className="pointer-events-none">
+          <text x={textX} y={y + 15} fill="#fff" stroke="none" fontSize={11} fontWeight={700} className="pointer-events-none">
             {name}
           </text>
-          <text x={textX} y={y + 29} fill="rgba(255,255,255,0.78)" fontSize={10} className="pointer-events-none">
+          <text x={textX} y={y + 29} fill="rgba(255,255,255,0.78)" stroke="none" fontSize={10} className="pointer-events-none">
             {fmtCurrencyCompact(cost)}
             {hasChildren ? " · ▸" : ""}
           </text>
