@@ -85,25 +85,6 @@ interface InvoiceRow {
   line_items: string;
 }
 
-export interface Contract {
-  name: string;
-  plan: string;
-  region: string;
-  baseFee: number;
-  usageFee: number;
-  mrr: number;
-  termMonths: number;
-  start: string;
-  renewal: string;
-  daysToRenewal: number;
-  status: "renewing" | "upcoming" | "active";
-  commitment: number;
-  commitmentProgress: number;
-  autoPay: boolean;
-  paymentMethod: string;
-  currency: string;
-}
-
 export function billingPeriods(count = INVOICE_MONTHS): string[] {
   const now = new Date();
   const out: string[] = [];
@@ -306,33 +287,6 @@ export async function listInvoices(filters?: {
   }));
 }
 
-export async function updateInvoiceStatus(id: string, status: string, paidAt?: string): Promise<Invoice> {
-  const all = await listInvoices({ limit: 100000 });
-  const inv = all.find((i) => i.id === id);
-  if (!inv) throw new Error("Invoice not found");
-  const next = { ...inv, status: status as Invoice["status"], paidAt: status === "paid" ? paidAt || chNow() : inv.paidAt };
-  await insertInvoice({
-    id: next.id,
-    customer: next.customer,
-    period: next.period,
-    status: next.status,
-    planFee: next.planFee,
-    usageFee: next.usageFee,
-    tax: next.tax,
-    total: next.total,
-    currency: next.currency,
-    taxRate: next.taxRate,
-    usageCalls: next.usageCalls,
-    overageCalls: next.overageCalls,
-    includedCalls: next.includedCalls,
-    dueDate: next.dueDate,
-    issuedAt: next.issuedAt,
-    paidAt: next.paidAt,
-    lineItems: next.lineItems,
-  });
-  return next;
-}
-
 export interface BillingOverview {
   summary: {
     mrr: number;
@@ -514,56 +468,6 @@ export async function getBillingOverview(): Promise<BillingOverview> {
     trend,
     movement,
     perCustomer,
-  };
-}
-
-export async function listContracts(): Promise<{ contracts: Contract[]; summary: { active: number; mrr: number; annualCommitment: number; expiring: number } }> {
-  // Only build contracts for customers that actually have invoices in the
-  // current billing period. Never synthesize demo customer contracts.
-  const invoices = await listInvoices({ limit: 100000 });
-  const active = invoices.filter((i) => i.status !== "void");
-  const periods = billingPeriods();
-  const curP = periods[0];
-  const cur = active.filter((i) => i.period === curP);
-  const curByCust = groupBy(cur, "customer");
-
-  const contracts: Contract[] = Object.entries(curByCust)
-    .map(([name, rows]) => {
-      const baseFee = round2(rows.reduce((a, i) => a + i.planFee, 0));
-      const usageFee = round2(rows.reduce((a, i) => a + i.usageFee, 0));
-      const mrr = round2(baseFee + usageFee);
-      const commitment = round2(baseFee * 12);
-      const spent = active.filter((i) => i.customer === name).reduce((a, i) => a + i.planFee + i.usageFee, 0);
-      const start = rows[0]?.period ? `${rows[0].period}-01` : "";
-      return {
-        name,
-        plan: "Live",
-        region: "-",
-        baseFee,
-        usageFee,
-        mrr,
-        termMonths: 0,
-        start,
-        renewal: "",
-        daysToRenewal: 0,
-        status: "active" as const,
-        commitment,
-        commitmentProgress: Math.round((spent / Math.max(1, commitment)) * 100),
-        autoPay: false,
-        paymentMethod: "-",
-        currency: "USD",
-      };
-    })
-    .sort((a, b) => b.mrr - a.mrr);
-
-  return {
-    contracts,
-    summary: {
-      active: contracts.length,
-      mrr: round2(contracts.reduce((a, c) => a + c.mrr, 0)),
-      annualCommitment: round2(contracts.reduce((a, c) => a + c.commitment, 0)),
-      expiring: 0,
-    },
   };
 }
 

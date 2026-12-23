@@ -17,8 +17,6 @@ import {
   LineChart,
   Plug,
   Radar,
-  Receipt,
-  Repeat,
   Scale,
   ShieldAlert,
   ShieldCheck,
@@ -60,7 +58,7 @@ const sections = [
     items: [
       { name: "Cost Analytics", href: "/dashboard/finops/analytics", icon: LineChart },
       { name: "Governance & Reports", href: "/dashboard/finops/governance", icon: ShieldAlert },
-      { name: "AI Copilot", href: "/dashboard/copilot", icon: Sparkles },
+      { name: "AWS AI FinOps Copilot", href: "/dashboard/copilot", icon: Sparkles },
       { name: "Compliance Center", href: "/dashboard/compliance", icon: ShieldCheck },
     ],
   },
@@ -68,8 +66,6 @@ const sections = [
     "label": "Billing",
     items: [
       { name: "Billing Overview", href: "/dashboard/billing", icon: CreditCard },
-      { name: "Invoices", href: "/dashboard/invoices", icon: Receipt },
-      { name: "Subscriptions", href: "/dashboard/subscriptions", icon: Repeat },
       { name: "Billing Settings", href: "/dashboard/billing/settings", icon: SlidersHorizontal },
     ],
   },

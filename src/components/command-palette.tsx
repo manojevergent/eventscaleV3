@@ -8,7 +8,6 @@ import {
   Cloud,
   LayoutDashboard,
   Landmark,
-  Receipt,
   Search,
   type LucideIcon,
 } from "lucide-react";
@@ -34,7 +33,6 @@ interface SearchIndex {
   events: Array<{ event_id: string; source: string; event_type: string; customer_name: string; started_at: string; predicted_cost: number }>;
   rules: Array<{ id: string; name: string; metric: string; severity: string; enabled: number }>;
   budgets: Array<{ id: string; name: string; scope: string; team: string; amount: number }>;
-  invoices: Array<{ id: string; customer_name: string; period: string; status: string; total: number }>;
 }
 
 function fmtMoney(v: number | null | undefined): string {
@@ -71,7 +69,7 @@ export function CommandPalette() {
       fetch("/api/search-index")
         .then((r) => r.json())
         .then((json) => setIndex(json))
-        .catch(() => setIndex({ pages: [], assets: [], events: [], rules: [], budgets: [], invoices: [] }));
+        .catch(() => setIndex({ pages: [], assets: [], events: [], rules: [], budgets: [] }));
     }
     setQuery("");
     setSelected(0);
@@ -139,19 +137,6 @@ export function CommandPalette() {
             title: b.name,
             sub: (b.team || b.scope || "") + " · " + fmtMoney(b.amount),
             href: "/dashboard/budgets",
-          })),
-      },
-      {
-        key: "invoices",
-        label: "Invoices",
-        icon: Receipt,
-        items: index.invoices
-          .filter((i) => match(i.customer_name) || match(i.status) || match(i.period))
-          .map((i) => ({
-            id: "i-" + i.id,
-            title: i.customer_name,
-            sub: i.period + " · " + i.status + " · " + fmtMoney(i.total),
-            href: "/dashboard/invoices",
           })),
       },
     ].filter((g) => g.items.length > 0);

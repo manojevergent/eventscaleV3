@@ -14,8 +14,7 @@ const NAV_PAGES = [
   { name: "Event Cost", href: "/dashboard/event-cost" },
   { name: "Recommendations", href: "/dashboard/recommendations" },
   { name: "Billing Overview", href: "/dashboard/billing" },
-  { name: "Invoices", href: "/dashboard/invoices" },
-  { name: "Subscriptions", href: "/dashboard/subscriptions" },
+  { name: "AWS AI FinOps Copilot", href: "/dashboard/copilot" },
   { name: "Assets", href: "/dashboard/infrastructure" },
   { name: "Events", href: "/dashboard/events" },
   { name: "Planned Events", href: "/dashboard/planned-events" },
@@ -48,7 +47,7 @@ export async function GET(req: NextRequest) {
 
   const pages = NAV_PAGES.filter((p) => canAccess(role, p.href));
 
-  const [assets, events, rules, budgets, invoices] = await Promise.all([
+  const [assets, events, rules, budgets] = await Promise.all([
     q<Record<string, unknown>>(
       `SELECT name, provider, service, region, est_monthly_cost FROM eventscale.infra_assets FINAL ORDER BY est_monthly_cost DESC LIMIT 40`
     ),
@@ -59,9 +58,6 @@ export async function GET(req: NextRequest) {
       `SELECT id, name, metric, severity, enabled FROM eventscale.alert_rules FINAL ORDER BY created_at DESC LIMIT 20`
     ),
     q<Record<string, unknown>>(`SELECT id, name, scope, team, amount FROM eventscale.budgets FINAL ORDER BY created_at DESC LIMIT 12`),
-    q<Record<string, unknown>>(
-      `SELECT id, customer_name, period, status, total FROM eventscale.invoices FINAL ORDER BY id DESC LIMIT 20`
-    ),
   ]);
 
   return NextResponse.json({
@@ -70,6 +66,5 @@ export async function GET(req: NextRequest) {
     events,
     rules,
     budgets,
-    invoices,
   });
 }

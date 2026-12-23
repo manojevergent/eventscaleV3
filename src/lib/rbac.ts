@@ -16,8 +16,6 @@ export const ALL_ROLES: Role[] = ["admin", "finance", "capacity_planner", "viewe
 // admin implicitly has access to everything.
 const ROUTE_ROLES: Array<{ prefix: string; roles: Role[] }> = [
   { prefix: "/dashboard/billing", roles: ["finance"] },
-  { prefix: "/dashboard/invoices", roles: ["finance"] },
-  { prefix: "/dashboard/subscriptions", roles: ["finance"] },
   { prefix: "/dashboard/budgets", roles: ["finance"] },
   { prefix: "/dashboard/alerts", roles: ["finance", "capacity_planner"] },
   { prefix: "/dashboard/reports", roles: ["finance"] },
@@ -39,9 +37,6 @@ const ROUTE_ROLES: Array<{ prefix: string; roles: Role[] }> = [
   { prefix: "/dashboard/integrations", roles: ["admin"] },
   { prefix: "/dashboard/audit", roles: ["admin"] },
   { prefix: "/api/billing", roles: ["finance"] },
-  { prefix: "/api/invoices", roles: ["finance"] },
-  { prefix: "/api/vendor-invoices", roles: ["finance"] },
-  { prefix: "/api/subscriptions", roles: ["finance"] },
   { prefix: "/api/budgets", roles: ["finance"] },
   { prefix: "/api/alert-rules", roles: ["finance", "capacity_planner"] },
   { prefix: "/api/alert-events", roles: ["finance", "capacity_planner"] },

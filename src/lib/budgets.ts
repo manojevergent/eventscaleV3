@@ -2,7 +2,6 @@ import { clickhouse } from "@/lib/clickhouse";
 import { seeded } from "@/lib/mock";
 import { isMockEnabled } from "@/lib/mock-mode";
 import { listAccounts } from "@/lib/accounts";
-import { vendorMtdSpend } from "@/lib/vendor-invoices";
 
 const TEAM_WEIGHTS: Record<string, number> = {
   Engineering: 0.42,
@@ -106,7 +105,6 @@ export async function listBudgets(): Promise<Budget[]> {
   const now = new Date();
   const daysElapsed = now.getUTCDate();
   const daysInMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
-  const vendorSpend = await vendorMtdSpend();
 
   const rows = await listBudgetRows();
   const scaled = new Map<string, number>();
@@ -120,8 +118,8 @@ export async function listBudgets(): Promise<Budget[]> {
     const share = r.scope === "all" ? 1 : totalWeight > 0 ? teamShare(r.team) / totalWeight : 0;
     const varSeed = isMockEnabled() ? seeded("budget:" + r.id + ":var").float(0.92, 1.08) : 1;
     const dailyRate = base.daily * share * varSeed;
-    const mtdSpend = Math.round((dailyRate * daysElapsed + (r.scope === "all" ? vendorSpend : 0)) * 100) / 100;
-    const forecast = Math.round((dailyRate * daysInMonth + (r.scope === "all" ? vendorSpend : 0)) * 100) / 100;
+    const mtdSpend = Math.round(dailyRate * daysElapsed * 100) / 100;
+    const forecast = Math.round(dailyRate * daysInMonth * 100) / 100;
     const spendPct = r.amount ? Math.round((mtdSpend / r.amount) * 1000) / 10 : 0;
     const forecastPct = r.amount ? Math.round((forecast / r.amount) * 1000) / 10 : 0;
     const burnRate = forecast / Math.max(1, r.amount);
@@ -135,10 +133,9 @@ export async function listBudgets(): Promise<Budget[]> {
         const rnd = seeded("budget:" + r.id + ":d" + i);
         return i >= 30 - base.monthDays ? rnd.float(0.75, 1.3) : rnd.float(0.5, 0.7);
       })();
-      const vendorPortion = r.scope === "all" ? vendorSpend / Math.max(1, daysInMonth) : 0;
       return {
         date: date.toISOString().slice(0, 10),
-        spend: Math.round((dailyRate * dayFactor + vendorPortion) * 100) / 100,
+        spend: Math.round(dailyRate * dayFactor * 100) / 100,
         budget: Math.round((r.amount / daysInMonth) * 100) / 100,
       };
     });
