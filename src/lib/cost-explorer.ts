@@ -61,6 +61,16 @@ export interface ExplorerEventOverlay {
   confidence: number;
 }
 
+export interface ExplorerCalendarEvent {
+  eventId: string;
+  customer: string;
+  summary: string;
+  region: string;
+  startedAt: string;
+  endedAt: string | null;
+  expectedTraffic: number;
+}
+
 export interface ExplorerPayload {
   from: string;
   to: string;
@@ -73,6 +83,7 @@ export interface ExplorerPayload {
   customerFilter: string;
   customers: string[];
   events: ExplorerEventOverlay[];
+  calendarEvents: ExplorerCalendarEvent[];
   summary: {
     total: number;
     avgPerHour: number;
@@ -81,6 +92,71 @@ export interface ExplorerPayload {
     events: number;
     bucketLabel: string;
   };
+}
+
+function chToIso(value: string | null | undefined): string | null {
+  const raw = String(value || "").trim();
+  if (!raw) return null;
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  const iso = raw.includes("T") ? raw : raw.replace(" ", "T");
+  const dt = new Date(hasTz ? iso : iso + "Z");
+  return Number.isNaN(dt.getTime()) ? raw : dt.toISOString();
+}
+
+async function listCalendarEvents(
+  fromMs: number,
+  toMs: number,
+  customer: string
+): Promise<ExplorerCalendarEvent[]> {
+  try {
+    const params: Record<string, unknown> = { from: chTime(fromMs), to: chTime(toMs) };
+    let customerClause = "";
+    if (customer) {
+      customerClause = "AND lower(coalesce(nullIf(o.customer_name, ''), e.customer)) = {customer:String}";
+      params.customer = customer.toLowerCase();
+    }
+    const rows = await chSelect<{
+      id: string;
+      customer: string;
+      summary: string;
+      region: string;
+      starts_at: string;
+      ends_at: string | null;
+      expected_traffic: string;
+    }>(
+      `SELECT e.id AS id,
+              coalesce(nullIf(o.customer_name, ''), e.customer) AS customer,
+              e.summary AS summary,
+              e.region AS region,
+              e.starts_at AS starts_at,
+              e.ends_at AS ends_at,
+              e.expected_traffic AS expected_traffic
+       FROM eventscale.google_calendar_events e FINAL
+       LEFT JOIN (
+         SELECT event_id, argMax(customer_name, updated_at) AS customer_name
+         FROM eventscale.calendar_event_customers
+         GROUP BY event_id
+       ) o ON e.id = o.event_id
+       WHERE e.starts_at < {to:String} AND e.ends_at > {from:String}
+         AND coalesce(nullIf(o.customer_name, ''), e.customer) NOT IN ('__IGNORE__', '')
+         ${customerClause}
+       ORDER BY e.starts_at ASC
+       LIMIT 5000`,
+      params
+    );
+    return rows.map((r) => ({
+      eventId: r.id,
+      customer: r.customer || "Unmapped",
+      summary: r.summary || "(untitled event)",
+      region: r.region || "",
+      startedAt: chToIso(r.starts_at) || "",
+      endedAt: chToIso(r.ends_at),
+      expectedTraffic: Number(r.expected_traffic) || 0,
+    }));
+  } catch (err) {
+    console.error("[cost-explorer] calendar events query failed:", err);
+    return [];
+  }
 }
 
 function toCh(d: string | Date): string {
@@ -103,7 +179,7 @@ export async function queryCostExplorer(fromIso: string, toIso: string, customer
   const { size, ms: bucketMs, label } = bucketFor(safeFromMs, safeToMs);
   const customerFilter = customer.trim();
 
-  const [attributed, roster, eventRows] = await Promise.all([
+  const [attributed, roster, eventRows, calendarEvents] = await Promise.all([
     // One call defines the cost of this window; every breakdown below is folded
     // out of it, so a filtered view can never disagree with the headline.
     attributedHourlyCost({ fromMs: safeFromMs, toMs: safeToMs, customer: customerFilter }),
@@ -120,6 +196,7 @@ export async function queryCostExplorer(fromIso: string, toIso: string, customer
         .filter((a) => overlap(a, safeFromMs, safeToMs))
         .filter((a) => !customerFilter || a.customer.toLowerCase() === customerFilter.toLowerCase())
     ),
+    listCalendarEvents(safeFromMs, safeToMs, customerFilter),
   ]);
 
   // The customer roster for the filter is always the full list plus whatever
@@ -193,6 +270,7 @@ export async function queryCostExplorer(fromIso: string, toIso: string, customer
       ].filter(Boolean)),
     ],
     events,
+    calendarEvents,
     summary: {
       total,
       avgPerHour: round2(total / hours),

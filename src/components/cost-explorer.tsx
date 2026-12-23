@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Maximize2, MousePointer2, RotateCcw, ZoomOut } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { fmtCurrency, fmtCurrencyCompact, fmtDateTime } from "@/lib/format";
+import { fmtCompact, fmtCurrency, fmtCurrencyCompact, fmtDateTime } from "@/lib/format";
 
 // ---------------------------------------------------------------------------
 // Cost Explorer — drag-to-zoom per-hour cost graph.
@@ -42,6 +42,15 @@ interface ServiceRow {
   cost: number;
   sharePct: number;
 }
+interface ExplorerCalendarEvent {
+  eventId: string;
+  customer: string;
+  summary: string;
+  region: string;
+  startedAt: string;
+  endedAt: string | null;
+  expectedTraffic: number;
+}
 interface ExplorerPayload {
   from: string;
   to: string;
@@ -54,6 +63,7 @@ interface ExplorerPayload {
   customerFilter?: string;
   customers?: string[];
   events: ExplorerEvent[];
+  calendarEvents?: ExplorerCalendarEvent[];
   summary: {
     total: number;
     avgPerHour: number;
@@ -394,6 +404,14 @@ function ExplorerChart({ data, view, full, hover, onHover, onZoom, onSelectEvent
         return s < hoverEndMs && e > hoverStartMs;
       })
     : [];
+  const hoveredCalendarEvents = hover
+    ? (data.calendarEvents || []).filter((ev) => {
+        const s = new Date(ev.startedAt).getTime();
+        const e = ev.endedAt ? new Date(ev.endedAt).getTime() : s + 3600000;
+        return s < hoverEndMs && e > hoverStartMs;
+      })
+    : [];
+  const hoveredEventCount = hoveredEvents.length + hoveredCalendarEvents.length;
   const tooltipWidth = 288;
   const tooltipLeft = hoverPos ? Math.min(Math.max(8, hoverPos.x + 14), Math.max(8, size.w - tooltipWidth - 8)) : 8;
   const tooltipTop = hoverPos ? (hoverPos.y > size.h * 0.55 ? Math.max(8, hoverPos.y - 190) : Math.min(size.h - 120, hoverPos.y + 14)) : 8;
@@ -579,10 +597,10 @@ function ExplorerChart({ data, view, full, hover, onHover, onZoom, onSelectEvent
                 <span className="font-semibold text-foreground">{fmtBucketTime(hover.time, data.bucket)}</span>
                 <span className="font-mono font-semibold text-foreground">{fmtCurrency(hover.cost)}</span>
               </div>
-              {hoveredEvents.length > 0 ? (
+              {hoveredEventCount > 0 ? (
                 <div className="mt-2 space-y-1.5">
                   <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    Events on this {data.bucket === "day" ? "day" : "bucket"} ({hoveredEvents.length})
+                    Events on this {data.bucket === "day" ? "day" : "bucket"} ({hoveredEventCount})
                   </p>
                   <div className="max-h-44 space-y-1 overflow-y-auto pr-1">
                     {hoveredEvents.map((ev) => (
@@ -610,6 +628,29 @@ function ExplorerChart({ data, view, full, hover, onHover, onZoom, onSelectEvent
                           {fmtCurrency(ev.incrementalCost)}
                         </span>
                       </button>
+                    ))}
+                    {hoveredCalendarEvents.map((ev) => (
+                      <a
+                        key={`cal-${ev.eventId}`}
+                        href="/dashboard/planned-events"
+                        className="flex w-full items-start gap-2 rounded-md border bg-background/70 p-1.5 text-left transition-colors hover:bg-muted"
+                      >
+                        <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-primary" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium text-foreground">
+                            {ev.customer} · {ev.summary}
+                          </span>
+                          <span className="block truncate text-[10px] text-muted-foreground">
+                            Planned · {fmtDateTime(ev.startedAt)}
+                            {ev.endedAt ? ` – ${fmtDateTime(ev.endedAt)}` : ""}
+                          </span>
+                        </span>
+                        {ev.expectedTraffic > 0 ? (
+                          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                            {fmtCompact(ev.expectedTraffic)}/min
+                          </span>
+                        ) : null}
+                      </a>
                     ))}
                   </div>
                 </div>
@@ -659,7 +700,11 @@ function ExplorerFooter({ data, hover }: { data: ExplorerPayload; hover: Point |
           value={fmtCurrencyCompact(hover?.cost ?? s.peakCost)}
           sub={hover ? fmtBucketTime(hover.time, data.bucket) : "peak " + fmtBucketTime(s.peakTime, data.bucket)}
         />
-        <FooterStat label="Overlapping events" value={String(s.events)} sub="detected anomalies" />
+        <FooterStat
+          label="Overlapping events"
+          value={String(s.events + (data.calendarEvents?.length || 0))}
+          sub={`${s.events} detected · ${data.calendarEvents?.length || 0} calendar`}
+        />
         <FooterStat label="Hovered" value={hover ? fmtCurrency(hover.cost) : "—"} sub={hover ? fmtBucketTime(hover.time, data.bucket) : "hover a bar"} />
       </div>
       {(data.byCustomer || []).length ? (
