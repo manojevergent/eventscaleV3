@@ -1,7 +1,8 @@
 import { clickhouse } from "@/lib/clickhouse";
 import { eventCostsAsync } from "@/lib/events";
 import { listCustomerStats } from "@/lib/customers";
-import { sendEmail, readSmtpConfigFromStore } from "@/lib/email";
+import { sendEmail, readSmtpConfigFromStore, type EmailAttachment } from "@/lib/email";
+import { generatePdfReport } from "@/lib/pdf-report";
 
 export interface ReportSchedule {
   id: string;
@@ -327,14 +328,29 @@ export async function runReportSchedule(id: string): Promise<{ ok: boolean; stat
   const now = new Date().toISOString().slice(0, 19).replace("T", " ");
   try {
     const subject = schedule.name + " (" + schedule.period + ")";
-    const body = schedule.format === "CSV" ? await buildCsv(schedule.section, schedule.period) : await buildText(schedule.section, schedule.period);
+    let body: string;
+    let attachments: EmailAttachment[] = [];
+    if (schedule.format === "CSV") {
+      body = await buildCsv(schedule.section, schedule.period);
+    } else if (schedule.format === "PDF") {
+      const text = await buildText(schedule.section, schedule.period);
+      const pdf = await generatePdfReport({
+        title: schedule.name,
+        section: schedule.section,
+        period: schedule.period,
+      });
+      body = `PDF report attached: ${pdf.filename}\n\n${text}`;
+      attachments = [{ filename: pdf.filename, contentType: "application/pdf", data: pdf.buffer }];
+    } else {
+      body = await buildText(schedule.section, schedule.period);
+    }
     await enqueueDelivery(schedule, subject, body);
 
     let status = "delivered";
     let detail = "queued " + schedule.recipients.length + " email(s)";
     const smtpConfig = await readSmtpConfigFromStore();
     for (const to of schedule.recipients) {
-      const res = await sendEmail({ to, subject, body }, smtpConfig);
+      const res = await sendEmail({ to, subject, body, attachments }, smtpConfig);
       const outboxKey = outboxIdFor(schedule.id, to);
       const outboxStatus = res.sent ? "delivered" : "failed";
       const outboxError = res.sent ? "" : (res.reason || "");

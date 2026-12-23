@@ -47,6 +47,8 @@ export default function ReportsPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [showForm, setShowForm] = useState(false);
+  const [exportSection, setExportSection] = useState("overview");
+  const [exportPeriod, setExportPeriod] = useState("7d");
   const [form, setForm] = useState({
     name: "",
     cadence: "weekly",
@@ -78,19 +80,24 @@ export default function ReportsPage() {
       const res = await fetch("/api/export/pdf", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ section: "overview", period: "7d" }),
+        body: JSON.stringify({ section: exportSection, period: exportPeriod }),
       });
       if (!res.ok) {
-        setNotice("PDF export failed.");
+        const json = await res.json().catch(() => ({}));
+        setNotice(json.detail || json.error || "PDF export failed.");
         return;
       }
       const blob = await res.blob();
+      const disposition = res.headers.get("content-disposition") || "";
+      const match = /filename="([^"]+)"/.exec(disposition);
+      const filename = match?.[1] || `eventscale-${exportSection}-report-${exportPeriod}.pdf`;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = "eventscale-report-7d.pdf";
+      a.download = filename;
       a.click();
       URL.revokeObjectURL(url);
+      setNotice(`Generated ${filename}`);
     } catch {
       setNotice("PDF export failed.");
     } finally {
@@ -189,7 +196,38 @@ export default function ReportsPage() {
           <CardTitle>Exports</CardTitle>
           <CardDescription>Download platform reports as PDF or CSV</CardDescription>
         </CardHeader>
-        <CardContent className="flex flex-wrap items-center gap-4">
+        <CardContent className="flex flex-wrap items-center gap-3">
+          <select
+            value={exportSection}
+            onChange={(e) => setExportSection(e.target.value)}
+            className="h-9 rounded-md border bg-background px-2.5 text-xs"
+            aria-label="Report section"
+          >
+            {(sectionOptions.length
+              ? sectionOptions
+              : [
+                  { value: "overview", label: "Cost overview" },
+                  { value: "events", label: "Events" },
+                  { value: "planned-events", label: "Planned events" },
+                  { value: "capacity", label: "Capacity" },
+                  { value: "customers", label: "Customers" },
+                ]
+            ).map((s) => (
+              <option key={s.value} value={s.value}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+          <select
+            value={exportPeriod}
+            onChange={(e) => setExportPeriod(e.target.value)}
+            className="h-9 rounded-md border bg-background px-2.5 text-xs"
+            aria-label="Report period"
+          >
+            <option value="1d">Last day</option>
+            <option value="7d">Last 7 days</option>
+            <option value="30d">Last 30 days</option>
+          </select>
           <Button onClick={exportPdf} disabled={busy !== null}>
             {busy === "pdf" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
             Export PDF

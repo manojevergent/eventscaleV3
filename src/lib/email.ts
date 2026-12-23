@@ -9,10 +9,17 @@ export interface SmtpConfig {
   from: string;
 }
 
+export interface EmailAttachment {
+  filename: string;
+  contentType: string;
+  data: Buffer;
+}
+
 export interface EmailMessage {
   to: string;
   subject: string;
   body: string;
+  attachments?: EmailAttachment[];
 }
 
 function readSmtpConfig(): SmtpConfig {
@@ -70,7 +77,7 @@ export async function sendEmail(msg: EmailMessage, config?: SmtpConfig): Promise
       await impl.ehlo();
     }
     if (cfg.user) await impl.auth(cfg.user, cfg.pass);
-    const ok = await impl.sendMessage(cfg.from, msg.to, msg.subject, msg.body);
+    const ok = await impl.sendMessage(cfg.from, msg.to, msg.subject, msg.body, msg.attachments || []);
     await impl.quit();
     if (!ok) return { sent: false, reason: "SMTP rejected the message" };
     return { sent: true };
@@ -205,22 +212,58 @@ class SmtpClient {
     });
   }
 
-  async sendMessage(from: string, to: string, subject: string, body: string): Promise<boolean> {
+  async sendMessage(from: string, to: string, subject: string, body: string, attachments: EmailAttachment[] = []): Promise<boolean> {
     const mailFrom = await this.write("MAIL FROM:<" + encodeHeader(from) + ">");
     if (mailFrom >= 500) return false;
     const rcpt = await this.write("RCPT TO:<" + encodeHeader(to) + ">");
     if (rcpt >= 500) return false;
     const data = await this.write("DATA");
     if (data >= 500) return false;
-    const payload = [
+
+    const headers = [
       "From: " + encodeHeader(from),
       "To: " + encodeHeader(to),
       "Subject: " + encodeHeader(subject),
       "MIME-Version: 1.0",
-      "Content-Type: text/plain; charset=utf-8",
-      "",
-      body,
-    ].join("\r\n") + "\r\n.";
+    ];
+    let payload: string;
+    if (attachments.length) {
+      const boundary = "eventscale_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 10);
+      const parts: string[] = [
+        `--${boundary}`,
+        "Content-Type: text/plain; charset=utf-8",
+        "Content-Transfer-Encoding: 8bit",
+        "",
+        body.replace(/\r?\n/g, "\r\n"),
+      ];
+      for (const att of attachments) {
+        const b64 = att.data.toString("base64").replace(/(.{76})/g, "$1\r\n");
+        parts.push(
+          `--${boundary}`,
+          `Content-Type: ${att.contentType}; name="${encodeHeader(att.filename)}"`,
+          "Content-Transfer-Encoding: base64",
+          `Content-Disposition: attachment; filename="${encodeHeader(att.filename)}"`,
+          "",
+          b64
+        );
+      }
+      parts.push(`--${boundary}--`);
+      payload =
+        [
+          ...headers,
+          `Content-Type: multipart/mixed; boundary="${boundary}"`,
+          "",
+          ...parts,
+        ].join("\r\n") + "\r\n.";
+    } else {
+      payload =
+        [
+          ...headers,
+          "Content-Type: text/plain; charset=utf-8",
+          "",
+          body,
+        ].join("\r\n") + "\r\n.";
+    }
     const done = await this.write(payload);
     return done < 500;
   }
