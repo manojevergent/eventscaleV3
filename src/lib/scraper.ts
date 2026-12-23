@@ -7,6 +7,7 @@ import { parseCustomerName } from "@/lib/name-parser";
 import { chExec, chInsertRows, chSelect } from "@/lib/clickhouse";
 import { seeded, hourlyResourceCost, MockAsset } from "@/lib/mock";
 import { isMockEnabled } from "@/lib/mock-mode";
+import { hourlyCostShape } from "@/lib/cost-shape";
 
 export interface ScrapeSummary {
   accountId: string;
@@ -64,7 +65,8 @@ export async function triggerScrape(accountId: string): Promise<ScrapeSummary> {
 
     // Populate the cost ledger from AWS Cost Explorer (real data).
     if (account.provider === "aws") {
-      await ingestAwsCostHistory(account);
+      const costError = await ingestAwsCostHistory(account);
+      if (costError) console.error("[scraper] cost ingest:", costError);
     }
 
     return {
@@ -117,30 +119,66 @@ export async function scrapeAll(): Promise<ScrapeSummary[]> {
 }
 
 // Ingest real daily cost per service+region from AWS Cost Explorer into the
-// resource_cost ledger (replaces the retired mock seeding).
-export async function ingestAwsCostHistory(account: { id: string; provider: string; config: Record<string, unknown> }): Promise<void> {
+// resource_cost ledger. Cost Explorer reports daily totals, so each day's
+// amount is spread across its 24 hours using the measured traffic shape; daily
+// totals are preserved exactly while hourly buckets stay meaningful.
+export async function ingestAwsCostHistory(
+  account: { id: string; provider: string; config: Record<string, unknown> },
+  days = 90
+): Promise<string | undefined> {
   if (account.provider !== "aws") return;
   try {
-    const rows = await fetchAwsCostByServiceRegion(account.config as Parameters<typeof fetchAwsCostByServiceRegion>[0], 30);
-    if (!rows.length) return;
+    const rows = await fetchAwsCostByServiceRegion(account.config as Parameters<typeof fetchAwsCostByServiceRegion>[0], days);
+    if (!rows.length) {
+      return "Cost Explorer returned no data — check IAM ce:GetCostAndUsage permission and that credentials are not expired";
+    }
 
-    await chExec(`ALTER TABLE eventscale.resource_cost DELETE WHERE account_id = {accountId:String}`, { accountId: account.id });
+    const dates = rows.map((r) => r.date).sort();
+    const minDate = dates[0];
+    const maxDate = dates[dates.length - 1];
 
-    const batch = rows.map((r) => ({
-      timestamp: r.date + " 00:00:00",
-      resource_id: "ce:" + r.service,
-      account_id: account.id,
-      region: r.region || "global",
-      service: r.service,
-      cost_usd: Number(r.amount.toFixed(6)),
-    }));
-    const chunk = 2000;
+    if (minDate && maxDate) {
+      await chExec(
+        `ALTER TABLE eventscale.resource_cost DELETE WHERE account_id = {accountId:String} AND timestamp >= {minTs:String} AND timestamp <= {maxTs:String}
+         SETTINGS mutations_sync = 2`,
+        { accountId: account.id, minTs: minDate + " 00:00:00", maxTs: maxDate + " 23:59:59" }
+      );
+    }
+
+    const shapeByDate = new Map<string, number[]>();
+    const batch: Array<Record<string, unknown>> = [];
+    for (const r of rows) {
+      const date = r.date.includes(" ") ? r.date.slice(0, 10) : r.date;
+      let weights = shapeByDate.get(date);
+      if (!weights) {
+        weights = await hourlyCostShape(date);
+        shapeByDate.set(date, weights);
+      }
+      const amount = Number(r.amount) || 0;
+      const region = r.region || "global";
+      const resourceId = "ce:" + r.service;
+      for (let h = 0; h < 24; h++) {
+        const cost = amount * weights[h];
+        if (cost === 0) continue;
+        batch.push({
+          timestamp: `${date} ${String(h).padStart(2, "0")}:00:00`,
+          resource_id: resourceId,
+          account_id: account.id,
+          region,
+          service: r.service,
+          cost_usd: Number(cost.toFixed(9)),
+        });
+      }
+    }
+    const chunk = 5000;
     for (let i = 0; i < batch.length; i += chunk) {
       await chInsertRows("eventscale.resource_cost", batch.slice(i, i + chunk));
     }
-    console.log("[scraper] cost ledger ingested", batch.length, "rows for", account.id);
+    console.log("[scraper] cost ledger ingested", batch.length, "hourly rows for", account.id, `(${minDate} to ${maxDate})`);
   } catch (err) {
-    console.error("[scraper] cost ledger ingest failed:", err);
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("[scraper] cost ledger ingest failed:", msg);
+    return msg;
   }
 }
 

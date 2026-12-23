@@ -9,5 +9,7 @@ export async function register() {
     await ensureSchema();
     const { ensureBootstrapAdmin } = await import("./lib/users");
     await ensureBootstrapAdmin();
+    const { startScrapeScheduler } = await import("./lib/scrape-scheduler");
+    await startScrapeScheduler();
   }
 }
