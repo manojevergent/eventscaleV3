@@ -4,17 +4,13 @@
 //     durations are comparable (event_cost_details, sliced by service)
 //   - cost-per-event metrics, breakdowns and history
 //   - live event cost meter for in-flight events
-//   - event-cost forecasts (from the anomaly forecast engine) and a risk score
-//     per event
-//   - event-triggered budget impact alerts, per-event chargeback, cost-aware
-//     SLOs and tag-based cost allocations
+//   - event-cost forecasts (from the anomaly forecast engine)
+//   - cost-aware SLOs and tag-based cost allocations
 // The module owns the event_cost_details / event_cost_tags / event_cost_forecast
 // / budget_impact / cost_allocations / slo_event_cost tables.
 
 import { clickhouse } from "@/lib/clickhouse";
 import { listDetectedAnomalies, type DetectedAnomaly } from "@/lib/anomaly";
-import { listBudgets } from "@/lib/budgets";
-import { getBillingConfig } from "@/lib/billing";
 import { predictAnomalyWindows } from "@/lib/anomaly-forecast";
 import { listSlos, type Slo } from "@/lib/slos";
 
@@ -61,10 +57,6 @@ function safePromise<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
     console.error(`[event-cost] ${fn.name} failed: ${err}`);
     return fallback;
   });
-}
-
-function clamp(n: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, n));
 }
 
 function durationMin(a: DetectedAnomaly): number {
@@ -390,72 +382,6 @@ export async function liveEventCostMeter(): Promise<LiveMeter> {
 }
 
 // ---------------------------------------------------------------------------
-// Feature 5: per-event chargeback
-// ---------------------------------------------------------------------------
-
-export interface ChargebackLine {
-  eventId: string;
-  customer: string;
-  type: string;
-  startedAt: string;
-  eventCost: number;
-  rate: number;
-  amount: number;
-}
-
-export interface ChargebackOverview {
-  enabled: boolean;
-  rate: number;
-  byEvent: ChargebackLine[];
-  totals: { events: number; eventCost: number; amount: number };
-}
-
-export async function eventChargeback(): Promise<ChargebackOverview> {
-  const config = await getBillingConfig();
-  const enabled = String(config.chargeback_enabled || "true").toLowerCase() === "true";
-  const rate = clamp(Number(config.chargeback_rate || 1), 0, 1);
-
-  const rows = await query<{ event_id: string; customer_name: string; cost: string }>(`
-    SELECT event_id, customer_name, sum(incremental_cost) AS cost
-    FROM eventscale.event_cost_details
-    GROUP BY event_id, customer_name ORDER BY cost DESC LIMIT 25
-  `);
-  const byEvent = rows.map((r) => ({
-    eventId: r.event_id,
-    customer: r.customer_name || "Platform",
-    type: "cost-anomaly",
-    startedAt: "",
-    eventCost: round2(Number(r.cost) || 0),
-    rate,
-    amount: round2((Number(r.cost) || 0) * rate),
-  }));
-
-  // Enrich with type + start time from detected_events.
-  const anomalies = await listDetectedAnomalies();
-  const byId = new Map(anomalies.map((a) => [a.id, a]));
-  for (const line of byEvent) {
-    const a = byId.get(line.eventId);
-    if (a) {
-      line.type = a.type;
-      line.startedAt = a.startedAt;
-      line.customer = a.customer;
-    }
-  }
-  byEvent.sort((a, b) => b.amount - a.amount);
-
-  return {
-    enabled,
-    rate,
-    byEvent,
-    totals: {
-      events: byEvent.length,
-      eventCost: round2(byEvent.reduce((s, l) => s + l.eventCost, 0)),
-      amount: round2(byEvent.reduce((s, l) => s + l.amount, 0)),
-    },
-  };
-}
-
-// ---------------------------------------------------------------------------
 // Feature 6: event cost forecast (persists forecast windows)
 // ---------------------------------------------------------------------------
 
@@ -531,180 +457,6 @@ export async function eventCostForecast(): Promise<{
       expectedCost: round2(windows.reduce((s, w) => s + w.predictedCost, 0)),
     },
   };
-}
-
-// ---------------------------------------------------------------------------
-// Feature 4: event-triggered budget impact alerts
-// ---------------------------------------------------------------------------
-
-export interface BudgetImpactAlert {
-  budgetId: string;
-  budgetName: string;
-  budgetAmount: number;
-  eventId: string;
-  eventType: string;
-  customer: string;
-  impactCost: number;
-  spendBeforePct: number;
-  spendAfterPct: number;
-  breached: boolean;
-  atRisk: boolean;
-}
-
-export async function persistBudgetImpact(): Promise<BudgetImpactAlert[]> {
-  const [budgets, anomalies] = await Promise.all([listBudgets(), listDetectedAnomalies()]);
-  if (!budgets.length || !anomalies.length) return [];
-
-  const top = anomalies.sort((a, b) => b.incrementalCost - a.incrementalCost).slice(0, 8);
-  const alerts: BudgetImpactAlert[] = [];
-  const now = nowCh();
-  const values: string[] = [];
-
-  for (const b of budgets) {
-    for (const a of top) {
-      const impact = a.incrementalCost;
-      const spendBeforePct = b.amount > 0 ? (b.mtdSpend / b.amount) * 100 : 0;
-      const spendAfterPct = b.amount > 0 ? ((b.mtdSpend + impact) / b.amount) * 100 : 0;
-      const breached = spendAfterPct >= 100;
-      const atRisk = !breached && spendAfterPct >= 85;
-      alerts.push({
-        budgetId: b.id,
-        budgetName: b.name,
-        budgetAmount: b.amount,
-        eventId: a.id,
-        eventType: a.type,
-        customer: a.customer,
-        impactCost: round2(impact),
-        spendBeforePct: round2(spendBeforePct),
-        spendAfterPct: round2(spendAfterPct),
-        breached,
-        atRisk,
-      });
-      values.push(
-        `('${esc("bi_" + b.id + "_" + a.id)}', '${esc(b.id)}', '${esc(b.name)}', '${esc(a.id)}', '${esc(a.type)}', ${impact}, ${b.mtdSpend}, ${b.mtdSpend + impact}, ${round2(spendBeforePct)}, ${breached ? 1 : 0}, '${now}')`
-      );
-    }
-  }
-
-  for (const id of Array.from(new Set(top.map((a) => a.id)))) {
-    await command(`ALTER TABLE eventscale.budget_impact DELETE WHERE event_id = '${esc(id)}'`);
-  }
-  for (let i = 0; i < values.length; i += 5000) {
-    await command(
-      `INSERT INTO eventscale.budget_impact (id, budget_id, budget_name, event_id, event_type, impact_cost, spend_before, spend_after, threshold_pct, breached, created_at) VALUES ${values
-        .slice(i, i + 5000)
-        .join(", ")}`
-    );
-  }
-  return alerts.sort((a, b) => b.impactCost - a.impactCost);
-}
-
-export async function budgetImpactAlerts(): Promise<BudgetImpactAlert[]> {
-  const rows = await query<Record<string, string>>(`
-    SELECT budget_id, budget_name, event_id, event_type, impact_cost, spend_before, spend_after, threshold_pct, breached
-    FROM eventscale.budget_impact FINAL
-    ORDER BY impact_cost DESC LIMIT 20
-  `);
-  return rows.map((r) => ({
-    budgetId: r.budget_id,
-    budgetName: r.budget_name || "",
-    budgetAmount: 0,
-    eventId: r.event_id,
-    eventType: r.event_type || "",
-    customer: "",
-    impactCost: round2(Number(r.impact_cost) || 0),
-    spendBeforePct: round2(Number(r.spend_before) || 0),
-    spendAfterPct: round2(Number(r.spend_after) || 0),
-    breached: Number(r.breached) === 1,
-    atRisk: Number(r.breached) !== 1 && Number(r.spend_after) >= 85,
-  }));
-}
-
-// ---------------------------------------------------------------------------
-// Feature 8: cost efficiency per event ($ per call)
-// ---------------------------------------------------------------------------
-
-export interface EventEfficiency {
-  eventId: string;
-  customer: string;
-  type: string;
-  region: string;
-  cost: number;
-  calls: number;
-  costPerCall: number;
-  costPerMillion: number;
-  peakCpm: number;
-  rating: "good" | "fair" | "poor";
-}
-
-export async function eventEfficiency(): Promise<EventEfficiency[]> {
-  const anomalies = await listDetectedAnomalies();
-  return anomalies
-    .map((a) => {
-      const mins = durationMin(a);
-      const calls = Math.round((a.trafficPeak || 0) * mins);
-      const cost = a.incrementalCost;
-      const costPerCall = calls > 0 ? cost / calls : 0;
-      const rating: EventEfficiency["rating"] = costPerCall === 0 ? "good" : costPerCall < 0.005 ? "good" : costPerCall < 0.02 ? "fair" : "poor";
-      return {
-        eventId: a.id,
-        customer: a.customer,
-        type: a.type,
-        region: a.region,
-        cost: round2(cost),
-        calls,
-        costPerCall: round2(costPerCall * 1000000) / 1000000,
-        costPerMillion: round2(costPerCall * 1000000),
-        peakCpm: a.trafficPeak,
-        rating,
-      };
-    })
-    .sort((x, y) => y.cost - x.cost);
-}
-
-// ---------------------------------------------------------------------------
-// Feature 12: event cost risk score
-// ---------------------------------------------------------------------------
-
-export interface EventRisk {
-  eventId: string;
-  customer: string;
-  type: string;
-  region: string;
-  severity: string;
-  score: number;
-  level: "low" | "medium" | "high";
-  confidence: number;
-  cost: number;
-  errorDeltaPct: number;
-  trafficDeltaPct: number;
-}
-
-export async function eventRiskScores(): Promise<EventRisk[]> {
-  const anomalies = await listDetectedAnomalies();
-  const maxCost = Math.max(1, ...anomalies.map((a) => a.incrementalCost));
-  return anomalies
-    .map((a) => {
-      const severityScore = a.severity === "high" ? 80 : a.severity === "medium" ? 50 : 20;
-      const costFactor = (a.incrementalCost / maxCost) * 100;
-      const score = Math.round(
-        clamp(0.3 * severityScore + 0.25 * costFactor + 0.2 * a.confidence + 0.15 * clamp(a.errorRateDeltaPct, 0, 100) + 0.1 * clamp(a.trafficDeltaPct, 0, 100), 0, 100)
-      );
-      return {
-        eventId: a.id,
-        customer: a.customer,
-        type: a.type,
-        region: a.region,
-        severity: a.severity,
-        score,
-        level: score >= 70 ? ("high" as const) : score >= 45 ? ("medium" as const) : ("low" as const),
-        confidence: a.confidence,
-        cost: round2(a.incrementalCost),
-        errorDeltaPct: a.errorRateDeltaPct,
-        trafficDeltaPct: a.trafficDeltaPct,
-      };
-    })
-    .sort((x, y) => y.score - x.score);
 }
 
 // ---------------------------------------------------------------------------
@@ -883,8 +635,6 @@ export interface EventDebrief {
   incrementalCost: number;
   deltaPct: number;
   confidence: number;
-  riskScore: number;
-  riskLevel: string;
   costPerMin: number;
   topService: string | null;
   tags: EventTag[];
@@ -905,9 +655,6 @@ export async function eventDebrief(eventId: string): Promise<EventDebrief | null
     `),
     eventTags(eventId),
   ]);
-
-  const risk = await eventRiskScores();
-  const riskRow = risk.find((r) => r.eventId === eventId);
 
   const recommendation =
     a.type === "cost-anomaly"
@@ -934,8 +681,6 @@ export async function eventDebrief(eventId: string): Promise<EventDebrief | null
     incrementalCost: round2(a.incrementalCost),
     deltaPct: a.deltaPct,
     confidence: a.confidence,
-    riskScore: riskRow?.score ?? 0,
-    riskLevel: riskRow?.level ?? "low",
     costPerMin: round2(a.incrementalCost / Math.max(1, durationMin(a))),
     topService: serviceRows[0]?.service || null,
     tags,
@@ -1002,18 +747,16 @@ export async function recentEvents(limit = 30): Promise<RecentEventRow[]> {
 export async function refreshEventCostInsights(): Promise<{
   ledgerRows: number;
   forecastWindows: number;
-  budgetAlerts: number;
   sloRows: number;
   allocations: number;
 }> {
-  const [ledgerRows, forecastWindows, budgetAlerts, sloRows, allocations] = await Promise.all([
+  const [ledgerRows, forecastWindows, sloRows, allocations] = await Promise.all([
     persistEventCostLedger(),
     refreshEventForecast(),
-    persistBudgetImpact().then((alerts) => alerts.length),
     persistSloEventCost(),
     persistAllocations(),
   ]);
-  return { ledgerRows, forecastWindows, budgetAlerts, sloRows, allocations };
+  return { ledgerRows, forecastWindows, sloRows, allocations };
 }
 
 // Full overview payload for the cost insights API.
@@ -1024,11 +767,7 @@ export async function eventCostOverview(): Promise<Record<string, unknown>> {
   const breakdown = await safePromise(() => eventCostBreakdown() as any, { byService: [] as any[], byCustomer: [] as any[], byRegion: [] as any[], byAsset: [] as any[] });
   const history = await safePromise(() => eventCostHistory() as any, [] as any[]);
   const meter = await safePromise(() => liveEventCostMeter() as any, { activeCount: 0, totalRatePerMin: 0, totalRatePerHour: 0, projectedNextHour: 0, events: [] as any[] });
-  const chargeback = await safePromise(() => eventChargeback() as any, { enabled: false, rate: 1, byEvent: [] as any[], totals: { events: 0, eventCost: 0, amount: 0 } });
   const forecast = await safePromise(() => eventCostForecast() as any, { horizonDays: 14, generatedAt: nowCh(), windows: [] as any[], summary: { total: 0, highConfidence: 0, expectedCost: 0 } });
-  const budgetAlerts = await safePromise(() => budgetImpactAlerts() as any, { enabled: false, rate: 1, byEvent: [] as any[], totals: { events: 0, eventCost: 0, amount: 0 } });
-  const efficiencies = await safePromise(() => eventEfficiency() as any, [] as any[]);
-  const riskScores = await safePromise(() => eventRiskScores() as any, [] as any[]);
   const slos = await safePromise(() => costAwareSlos() as any, [] as any[]);
   const allocations = await safePromise(() => costAllocations() as any, { allocations: [] as any[], total: 0 });
   const tags = await safePromise(() => eventTags() as any, [] as any[]);
@@ -1039,11 +778,7 @@ export async function eventCostOverview(): Promise<Record<string, unknown>> {
     breakdown,
     history,
     meter,
-    chargeback,
     forecast,
-    budgetAlerts,
-    efficiencies,
-    riskScores,
     slos,
     allocations,
     tags,

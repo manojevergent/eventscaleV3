@@ -7,14 +7,10 @@ import {
   DollarSign,
   Flame,
   Gauge,
-  Receipt,
   RefreshCw,
-  ShieldAlert,
   Tags,
   Target,
   TrendingUp,
-  TriangleAlert,
-  Wallet,
 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -70,21 +66,6 @@ interface Meter {
   projectedNextHour: number;
   events: MeterEvent[];
 }
-interface ChargebackLine {
-  eventId: string;
-  customer: string;
-  type: string;
-  startedAt: string;
-  eventCost: number;
-  rate: number;
-  amount: number;
-}
-interface Chargeback {
-  enabled: boolean;
-  rate: number;
-  byEvent: ChargebackLine[];
-  totals: { events: number; eventCost: number; amount: number };
-}
 interface ForecastWindow {
   id: string;
   windowStart: string;
@@ -101,43 +82,6 @@ interface ForecastWindow {
 interface Forecast {
   windows: ForecastWindow[];
   summary: { total: number; highConfidence: number; expectedCost: number };
-}
-interface BudgetAlert {
-  budgetId: string;
-  budgetName: string;
-  eventId: string;
-  eventType: string;
-  customer: string;
-  impactCost: number;
-  spendBeforePct: number;
-  spendAfterPct: number;
-  breached: boolean;
-  atRisk: boolean;
-}
-interface Efficiency {
-  eventId: string;
-  customer: string;
-  type: string;
-  region: string;
-  cost: number;
-  calls: number;
-  costPerCall: number;
-  costPerMillion: number;
-  peakCpm: number;
-  rating: "good" | "fair" | "poor";
-}
-interface Risk {
-  eventId: string;
-  customer: string;
-  type: string;
-  region: string;
-  severity: string;
-  score: number;
-  level: "low" | "medium" | "high";
-  confidence: number;
-  cost: number;
-  errorDeltaPct: number;
-  trafficDeltaPct: number;
 }
 interface CostSlo {
   id: string;
@@ -195,8 +139,6 @@ interface Debrief {
   incrementalCost: number;
   deltaPct: number;
   confidence: number;
-  riskScore: number;
-  riskLevel: string;
   costPerMin: number;
   topService: string | null;
   tags: Tag[];
@@ -209,11 +151,7 @@ interface Overview {
   breakdown?: { byService: Dim[]; byCustomer: Dim[]; byRegion: Dim[]; byAsset: Dim[] };
   history?: HistoryPoint[];
   meter?: Meter;
-  chargeback?: Chargeback;
   forecast?: Forecast;
-  budgetAlerts?: BudgetAlert[];
-  efficiencies?: Efficiency[];
-  riskScores?: Risk[];
   slos?: CostSlo[];
   allocations?: { allocations: Allocation[]; total: number };
   tags?: Tag[];
@@ -232,18 +170,6 @@ const SEVERITY_CLS: Record<string, "default" | "secondary" | "destructive"> = {
   low: "secondary",
   medium: "default",
   high: "destructive",
-};
-
-const EFFICIENCY_CLS: Record<string, { label: string; cls: "default" | "secondary" | "destructive" }> = {
-  good: { label: "Good", cls: "secondary" },
-  fair: { label: "Fair", cls: "default" },
-  poor: { label: "Poor", cls: "destructive" },
-};
-
-const RISK_CLS: Record<string, { label: string; cls: "default" | "secondary" | "destructive" }> = {
-  low: { label: "Low", cls: "secondary" },
-  medium: { label: "Medium", cls: "default" },
-  high: { label: "High", cls: "destructive" },
 };
 
 export default function EventCostPage() {
@@ -286,7 +212,6 @@ export default function EventCostPage() {
   const m = overview?.metrics;
   const meter = overview?.meter;
   const breakdown = overview?.breakdown;
-  const chargeback = overview?.chargeback;
   const forecast = overview?.forecast;
 
   const topServiceDonut = useMemo(
@@ -305,8 +230,7 @@ export default function EventCostPage() {
         <div>
           <h1 className="text-xl font-bold tracking-tight">Event Cost Intelligence</h1>
           <p className="text-sm text-muted-foreground">
-            Everything an event costs: normalized ledger, live meter, forecast, risk, chargeback, budget impact, efficiency, cost-aware
-            SLOs and tag allocations.
+            Everything an event costs: normalized ledger, live meter, forecast, cost-aware SLOs and tag allocations.
           </p>
         </div>
         <button
@@ -389,16 +313,6 @@ export default function EventCostPage() {
           />
 
           <div className="grid gap-6 lg:grid-cols-2">
-            <RiskCard risks={overview?.riskScores || []} />
-            <BudgetAlertsCard alerts={overview?.budgetAlerts || []} />
-          </div>
-
-          <div className="grid gap-6 lg:grid-cols-2">
-            <ChargebackCard chargeback={chargeback} />
-            <EfficiencyCard items={overview?.efficiencies || []} />
-          </div>
-
-          <div className="grid gap-6 lg:grid-cols-2">
             <SloCard slos={overview?.slos || []} />
             <AllocationsCard allocations={overview?.allocations} />
           </div>
@@ -426,7 +340,7 @@ export default function EventCostPage() {
                   <Badge variant={SEVERITY_CLS[debrief.severity]}>{debrief.severity}</Badge>
                 </DialogTitle>
                 <DialogDescription>
-                  {debrief.eventId} · {debrief.region} · risk {debrief.riskScore}/100 ({debrief.riskLevel})
+                  {debrief.eventId} · {debrief.region}
                 </DialogDescription>
               </DialogHeader>
 
@@ -697,181 +611,6 @@ function BreakdownGrid({
         </CardContent>
       </Card>
     </div>
-  );
-}
-
-function RiskCard({ risks }: { risks: Risk[] }) {
-  return (
-    <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="flex items-center gap-2">
-          <ShieldAlert className="h-4 w-4 text-primary" /> Event cost risk
-        </CardTitle>
-        <CardDescription>0–100 score blending severity, cost share, confidence, error and traffic delta</CardDescription>
-      </CardHeader>
-      <CardContent className="p-0">
-        <div className="max-h-[360px] overflow-y-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b text-left text-[11px] uppercase tracking-wide text-muted-foreground">
-                <th className="px-4 py-2 font-medium">Event</th>
-                <th className="px-4 py-2 font-medium">Type</th>
-                <th className="px-4 py-2 text-right font-medium">Cost</th>
-                <th className="px-4 py-2 text-right font-medium">Score</th>
-              </tr>
-            </thead>
-            <tbody>
-              {risks.map((r) => (
-                <tr key={r.eventId} className="border-b hover:bg-muted/40">
-                  <td className="px-4 py-2 font-medium">{r.customer}</td>
-                  <td className="px-4 py-2">
-                    <Badge variant="outline">{TYPE_LABEL[r.type] || r.type}</Badge>
-                  </td>
-                  <td className="px-4 py-2 text-right">{fmtCurrencyCompact(r.cost)}</td>
-                  <td className="px-4 py-2 text-right">
-                    <div className="inline-flex items-center gap-2">
-                      <div className="h-1.5 w-16 rounded-full bg-muted">
-                        <div
-                          className={cn("h-1.5 rounded-full", r.score >= 70 ? "bg-destructive" : r.score >= 45 ? "bg-amber-500" : "bg-emerald-500")}
-                          style={{ width: `${r.score}%` }}
-                        />
-                      </div>
-                      <Badge variant={RISK_CLS[r.level]?.cls}>{r.score}</Badge>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {risks.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No events to score.</p> : null}
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
-function BudgetAlertsCard({ alerts }: { alerts: BudgetAlert[] }) {
-  const visible = alerts.filter((a) => a.breached || a.atRisk).slice(0, 8);
-  return (
-    <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="flex items-center gap-2">
-          <TriangleAlert className="h-4 w-4 text-primary" /> Event-triggered budget impact
-        </CardTitle>
-        <CardDescription>How each event moves the budget toward / past its limit</CardDescription>
-      </CardHeader>
-      <CardContent className="p-0">
-        <div className="max-h-[360px] overflow-y-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b text-left text-[11px] uppercase tracking-wide text-muted-foreground">
-                <th className="px-4 py-2 font-medium">Budget</th>
-                <th className="px-4 py-2 font-medium">Event</th>
-                <th className="px-4 py-2 text-right font-medium">Impact</th>
-                <th className="px-4 py-2 text-right font-medium">Util</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((a) => (
-                <tr key={a.budgetId + a.eventId} className="border-b hover:bg-muted/40">
-                  <td className="px-4 py-2 font-medium">{a.budgetName}</td>
-                  <td className="px-4 py-2 text-muted-foreground">{a.eventType} · {a.customer || "—"}</td>
-                  <td className="px-4 py-2 text-right font-semibold">{fmtCurrency(a.impactCost)}</td>
-                  <td className="px-4 py-2 text-right">
-                    <Badge variant={a.breached ? "destructive" : a.atRisk ? "default" : "secondary"}>
-                      {a.spendBeforePct.toFixed(1)} → {a.spendAfterPct.toFixed(1)}%
-                    </Badge>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {visible.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No budget thresholds pushed yet.</p> : null}
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
-function ChargebackCard({ chargeback }: { chargeback?: Chargeback }) {
-  return (
-    <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="flex items-center gap-2">
-          <Receipt className="h-4 w-4 text-primary" /> Per-event chargeback
-        </CardTitle>
-        <CardDescription>
-          {chargeback
-            ? `${chargeback.enabled ? "Enabled" : "Disabled"} · rate ${Math.round(chargeback.rate * 100)}% · ${fmtCurrencyCompact(chargeback.totals.amount)} billable`
-            : "Rate-configured pass-through"}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="p-0">
-        <div className="max-h-[340px] overflow-y-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b text-left text-[11px] uppercase tracking-wide text-muted-foreground">
-                <th className="px-4 py-2 font-medium">Customer</th>
-                <th className="px-4 py-2 font-medium">Event</th>
-                <th className="px-4 py-2 text-right font-medium">Event cost</th>
-                <th className="px-4 py-2 text-right font-medium">Billable</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(chargeback?.byEvent || []).slice(0, 8).map((l) => (
-                <tr key={l.eventId} className="border-b hover:bg-muted/40">
-                  <td className="px-4 py-2 font-medium">{l.customer}</td>
-                  <td className="px-4 py-2 text-muted-foreground">{TYPE_LABEL[l.type] || l.type}</td>
-                  <td className="px-4 py-2 text-right">{fmtCurrency(l.eventCost)}</td>
-                  <td className="px-4 py-2 text-right font-semibold">{fmtCurrency(l.amount)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!chargeback?.byEvent.length ? <p className="py-8 text-center text-sm text-muted-foreground">No chargeable events yet.</p> : null}
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
-function EfficiencyCard({ items }: { items: Efficiency[] }) {
-  return (
-    <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="flex items-center gap-2">
-          <Wallet className="h-4 w-4 text-primary" /> Cost efficiency
-        </CardTitle>
-        <CardDescription>Event $ cost per call — lower is better</CardDescription>
-      </CardHeader>
-      <CardContent className="p-0">
-        <div className="max-h-[340px] overflow-y-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b text-left text-[11px] uppercase tracking-wide text-muted-foreground">
-                <th className="px-4 py-2 font-medium">Event</th>
-                <th className="px-4 py-2 text-right font-medium">Calls</th>
-                <th className="px-4 py-2 text-right font-medium">$/M calls</th>
-                <th className="px-4 py-2 text-right font-medium">Rating</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.slice(0, 8).map((e) => (
-                <tr key={e.eventId} className="border-b hover:bg-muted/40">
-                  <td className="px-4 py-2 font-medium">{e.customer}</td>
-                  <td className="px-4 py-2 text-right text-muted-foreground">{e.calls.toLocaleString()}</td>
-                  <td className="px-4 py-2 text-right font-semibold">{fmtCurrency(e.costPerMillion)}</td>
-                  <td className="px-4 py-2 text-right">
-                    <Badge variant={EFFICIENCY_CLS[e.rating]?.cls}>{EFFICIENCY_CLS[e.rating]?.label}</Badge>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {items.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No traffic events to rate.</p> : null}
-        </div>
-      </CardContent>
-    </Card>
   );
 }
 
