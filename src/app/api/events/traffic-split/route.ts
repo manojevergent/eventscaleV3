@@ -20,6 +20,7 @@ export async function GET(request: NextRequest) {
   const startParam = sp.get("start");
   const endParam = sp.get("end");
   const eventId = sp.get("eventId");
+  let customer = (sp.get("customer") || "").trim();
 
   let startMs = NaN;
   let endMs = NaN;
@@ -29,10 +30,16 @@ export async function GET(request: NextRequest) {
     endMs = parseTimeMs(endParam);
   } else if (eventId) {
     try {
-      const rows = await chSelect<{ starts_at: string; ends_at: string }>(
-        `SELECT starts_at, ends_at
-         FROM eventscale.google_calendar_events FINAL
-         WHERE id = {id:String}
+      const rows = await chSelect<{ starts_at: string; ends_at: string; customer: string }>(
+        `SELECT e.starts_at, e.ends_at,
+                coalesce(nullIf(o.customer_name, ''), e.customer) AS customer
+         FROM eventscale.google_calendar_events AS e FINAL
+         LEFT JOIN (
+           SELECT event_id, argMax(customer_name, updated_at) AS customer_name
+           FROM eventscale.calendar_event_customers
+           GROUP BY event_id
+         ) AS o ON e.id = o.event_id
+         WHERE e.id = {id:String}
          LIMIT 1`,
         { id: eventId }
       );
@@ -43,6 +50,7 @@ export async function GET(request: NextRequest) {
       const postHours = Math.max(0, Number(sp.get("postBufferHours")) || 0);
       startMs = parseTimeMs(rows[0].starts_at) - preHours * 3600000;
       endMs = parseTimeMs(rows[0].ends_at) + postHours * 3600000;
+      if (!customer) customer = String(rows[0].customer || "").trim();
     } catch (err) {
       console.error("[api/events/traffic-split] event lookup failed:", err);
       return NextResponse.json(
@@ -61,8 +69,12 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "Invalid event window" }, { status: 400 });
   }
 
+  if (customer === "__IGNORE__" || customer.toLowerCase() === "unassigned" || customer.toLowerCase() === "unmapped") {
+    customer = "";
+  }
+
   try {
-    const split = await getTrafficSplit(startMs, endMs);
+    const split = await getTrafficSplit(startMs, endMs, customer || undefined);
     return NextResponse.json({ ok: true, split });
   } catch (err) {
     console.error("[api/events/traffic-split] failed:", err);

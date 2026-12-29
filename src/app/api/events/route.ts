@@ -15,6 +15,7 @@ export async function GET(request: NextRequest) {
       id: e.id,
       startMs: new Date(e.windowStart as string).getTime(),
       endMs: new Date(e.windowEnd as string).getTime(),
+      customer: e.customer,
     }))
     .filter(
       (w) =>
@@ -41,7 +42,7 @@ export async function GET(request: NextRequest) {
     const batch = liveTargets.slice(i, i + 4);
     await Promise.all(
       batch.map(async (w) => {
-        const live = await getLiveTrafficSummary(w.startMs, w.endMs);
+        const live = await getLiveTrafficSummary(w.startMs, w.endMs, w.customer);
         if (live) summaries[w.id] = live;
       })
     );

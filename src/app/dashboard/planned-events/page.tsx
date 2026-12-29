@@ -872,6 +872,9 @@ export default function PlannedEventsPage() {
       start: new Date(startMs).toISOString(),
       end: new Date(endMs).toISOString(),
     });
+    if (ev.customer && ev.customer !== "Unmapped" && ev.customer !== "__IGNORE__") {
+      params.set("customer", ev.customer);
+    }
     setTrafficLoading((prev) => ({ ...prev, [ev.id]: true }));
     setTrafficErrors((prev) => ({ ...prev, [ev.id]: null }));
     try {

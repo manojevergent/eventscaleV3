@@ -35,8 +35,10 @@ export function TrafficSplitPanel({
             <Activity className="h-3.5 w-3.5 text-primary" /> API traffic split
           </div>
           <p className="mt-0.5 text-[10px] text-muted-foreground">
-            Total requests by customer for the event window. READ = endpoint starts with{" "}
-            <code className="rounded bg-muted px-1 font-mono">get</code>; WRITE = all other endpoints.
+            {highlightCustomer
+              ? `Total requests for ${highlightCustomer} in this event window.`
+              : "Total requests by customer for the event window."}{" "}
+            READ = endpoint starts with <code className="rounded bg-muted px-1 font-mono">get</code>; WRITE = all other endpoints.
           </p>
         </div>
         {split && split.hasData ? (
@@ -112,7 +114,7 @@ export function TrafficSplitPanel({
 
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
-              <span>Requests by customer</span>
+              <span>{highlightCustomer ? `Requests for ${highlightCustomer}` : "Requests by customer"}</span>
               <span>{split.customerRows.length} customer{split.customerRows.length === 1 ? "" : "s"}</span>
             </div>
             <div className="overflow-x-auto rounded-md border">

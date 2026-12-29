@@ -70,6 +70,8 @@ export interface TrafficWindow {
   id: string;
   startMs: number;
   endMs: number;
+  /** Restrict the summary to the customer the event belongs to. */
+  customer?: string;
 }
 
 function pct(part: number, total: number): number {
@@ -123,8 +125,10 @@ function emptySplit(startMs: number, endMs: number, source: TrafficSplitSource =
 async function canonicalCustomerNames(): Promise<Map<string, string>> {
   const map = new Map<string, string>();
   try {
-    const rows = await chSelect<{ customer_key: string; display_name: string }>(
-      `SELECT lower(trim(name)) AS customer_key, argMax(name, created_at) AS display_name
+    const rows = await chSelect<{ customer_key: string; display_name: string; display_aliases: string }>(
+      `SELECT lower(trim(name)) AS customer_key,
+              argMax(name, created_at) AS display_name,
+              argMax(aliases, created_at) AS display_aliases
        FROM eventscale.customers FINAL
        WHERE name != ''
        GROUP BY customer_key`
@@ -133,11 +137,37 @@ async function canonicalCustomerNames(): Promise<Map<string, string>> {
       const key = String(row.customer_key || "").trim().toLowerCase();
       const name = String(row.display_name || "").trim();
       if (key && name) map.set(key, name);
+      if (!name) continue;
+      try {
+        const aliases = JSON.parse(String(row.display_aliases || "[]"));
+        if (Array.isArray(aliases)) {
+          for (const rawAlias of aliases) {
+            const alias = String(rawAlias || "").trim().toLowerCase();
+            if (alias && !map.has(alias)) map.set(alias, name);
+            const compact = alias.replace(/[^a-z0-9]/g, "");
+            if (compact && !map.has(compact)) map.set(compact, name);
+          }
+        }
+      } catch {
+        // Ignore malformed alias JSON.
+      }
     }
   } catch {
     // Customer table is optional; fall back to the ledger spelling.
   }
   return map;
+}
+
+function matchesCustomer(rawCustomer: string, targetCustomer: string | undefined, canonical: Map<string, string>): boolean {
+  const target = String(targetCustomer || "").trim().toLowerCase();
+  if (!target) return true;
+  const key = String(rawCustomer || "").trim().toLowerCase();
+  if (!key) return false;
+  if (key === target) return true;
+  const rawCanonical = (canonical.get(key) || "").trim().toLowerCase();
+  const targetCanonical = (canonical.get(target) || "").trim().toLowerCase();
+  if (rawCanonical && (rawCanonical === target || (targetCanonical && rawCanonical === targetCanonical))) return true;
+  return false;
 }
 
 interface EndpointAcc {
@@ -164,7 +194,8 @@ function buildTrafficSplit(
   startMs: number,
   endMs: number,
   canonical: Map<string, string>,
-  source: TrafficSplitSource
+  source: TrafficSplitSource,
+  customerFilter?: string
 ): EventTrafficSplit {
   const byCustomer = new Map<string, CustomerAcc>();
 
@@ -173,6 +204,7 @@ function buildTrafficSplit(
     const customerKey = rawCustomer.toLowerCase();
     const requests = Number(row.requests) || 0;
     if (!customerKey || requests <= 0) continue;
+    if (!matchesCustomer(rawCustomer, customerFilter, canonical)) continue;
 
     const displayEndpoint = normalizeEndpoint(String(row.endpoint || ""));
     const endpointKey = displayEndpoint.toLowerCase();
@@ -269,7 +301,11 @@ function buildTrafficSplit(
  * includes every customer/endpoint); older windows use the hourly ClickHouse
  * ledger.
  */
-export async function getTrafficSplit(startMs: number, endMs: number): Promise<EventTrafficSplit> {
+export async function getTrafficSplit(
+  startMs: number,
+  endMs: number,
+  customer?: string
+): Promise<EventTrafficSplit> {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
     return emptySplit(startMs, endMs);
   }
@@ -301,28 +337,39 @@ export async function getTrafficSplit(startMs: number, endMs: number): Promise<E
       : Promise.resolve(null),
   ]);
 
-  if (live?.ok && live.rows.length) {
-    return buildTrafficSplit(live.rows, startMs, endMs, canonical, "newrelic-live");
-  }
-  if (live && !live.ok) {
-    console.warn("[traffic-split] live New Relic query unavailable, using ledger:", live.error);
-  }
-
   const ledgerInputs: TrafficInputRow[] = ledgerRows.map((row) => ({
     customer: String(row.customer_name || ""),
     endpoint: String(row.transaction_name || ""),
     requests: (Number(row.cpm) || 0) * 60,
   }));
-  return buildTrafficSplit(ledgerInputs, startMs, endMs, canonical, "newrelic-metrics");
+
+  if (live?.ok && live.rows.length) {
+    const liveSplit = buildTrafficSplit(live.rows, startMs, endMs, canonical, "newrelic-live", customer);
+    if (liveSplit.hasData || !customer) return liveSplit;
+    const ledgerSplit = buildTrafficSplit(ledgerInputs, startMs, endMs, canonical, "newrelic-metrics", customer);
+    return ledgerSplit.hasData ? ledgerSplit : liveSplit;
+  }
+  if (live && !live.ok) {
+    console.warn("[traffic-split] live New Relic query unavailable, using ledger:", live.error);
+  }
+
+  return buildTrafficSplit(ledgerInputs, startMs, endMs, canonical, "newrelic-metrics", customer);
 }
 
 /** Compact read/write summary from the live New Relic query (for event cards). */
-export async function getLiveTrafficSummary(startMs: number, endMs: number): Promise<EventTrafficSummary | null> {
+export async function getLiveTrafficSummary(
+  startMs: number,
+  endMs: number,
+  customer?: string
+): Promise<EventTrafficSummary | null> {
   const now = Date.now();
   const effectiveEnd = Math.min(endMs, now);
   if (!Number.isFinite(startMs) || !Number.isFinite(effectiveEnd) || effectiveEnd <= startMs) return null;
 
-  const live = await queryLiveTrafficByCustomerEndpoint(startMs, effectiveEnd).catch(() => null);
+  const [live, canonical] = await Promise.all([
+    queryLiveTrafficByCustomerEndpoint(startMs, effectiveEnd).catch(() => null),
+    canonicalCustomerNames(),
+  ]);
   if (!live?.ok || !live.rows.length) return null;
 
   let read = 0;
@@ -330,6 +377,7 @@ export async function getLiveTrafficSummary(startMs: number, endMs: number): Pro
   const customers = new Set<string>();
   const endpoints = new Set<string>();
   for (const row of live.rows) {
+    if (!matchesCustomer(row.customer, customer, canonical)) continue;
     const endpoint = normalizeEndpoint(row.endpoint);
     if (classifyApiOperation(endpoint) === "read") read += row.requests;
     else write += row.requests;
@@ -378,15 +426,19 @@ export async function getTrafficSummariesForWindows(
   const maxEnd = Math.max(...valid.map((w) => w.endMs));
 
   let rows: Array<{ timestamp: string; customer_name: string; transaction_name: string; cpm: string }>;
+  let canonical: Map<string, string>;
   try {
-    rows = await chSelect<{ timestamp: string; customer_name: string; transaction_name: string; cpm: string }>(
-      `SELECT timestamp, customer_name, transaction_name, sum(calls_per_minute) AS cpm
-       FROM eventscale.newrelic_metrics
-       WHERE timestamp >= {start:String} AND timestamp < {end:String}
-       GROUP BY timestamp, customer_name, transaction_name
-       ORDER BY timestamp`,
-      { start: formatChTime(minStart), end: formatChTime(maxEnd) }
-    );
+    [rows, canonical] = await Promise.all([
+      chSelect<{ timestamp: string; customer_name: string; transaction_name: string; cpm: string }>(
+        `SELECT timestamp, customer_name, transaction_name, sum(calls_per_minute) AS cpm
+         FROM eventscale.newrelic_metrics
+         WHERE timestamp >= {start:String} AND timestamp < {end:String}
+         GROUP BY timestamp, customer_name, transaction_name
+         ORDER BY timestamp`,
+        { start: formatChTime(minStart), end: formatChTime(maxEnd) }
+      ),
+      canonicalCustomerNames(),
+    ]);
   } catch (err) {
     console.error("[traffic-split] summary query failed:", err);
     return {};
@@ -428,6 +480,7 @@ export async function getTrafficSummariesForWindows(
     const endpoints = new Set<string>();
     for (let i = lo; i < hi; i++) {
       const r = parsed[i];
+      if (!matchesCustomer(r.customerKey, w.customer, canonical)) continue;
       if (r.operation === "read") read += r.requests;
       else write += r.requests;
       customers.add(r.customerKey);
