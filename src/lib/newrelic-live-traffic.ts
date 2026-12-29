@@ -12,7 +12,7 @@
 import { chSelect } from "@/lib/clickhouse";
 import { listAccounts } from "@/lib/accounts";
 import { listCustomerRecords } from "@/lib/customer-assets";
-import { runNrql, type NrConfig } from "@/lib/providers/newrelic";
+import { listNrAccounts, runNrql, type NrConfig } from "@/lib/providers/newrelic";
 
 const DEFAULT_COUNT_QUERY =
   "SELECT count(*) FROM Transaction " +
@@ -305,22 +305,260 @@ function readCount(row: Record<string, unknown>): number {
   return 0;
 }
 
+interface LiveCredential {
+  providerId: string;
+  name: string;
+  apiKey: string;
+  accountId: string;
+  region: "us" | "eu";
+}
+
+interface LiveAccount {
+  accountId: string;
+  name: string;
+  apiKey: string;
+  region: "us" | "eu";
+  providerId: string;
+  isLinkedDefault: boolean;
+}
+
+const discoveryCache = new Map<string, { ts: number; accounts: Array<{ id: string; name: string }> }>();
+const DISCOVERY_TTL_MS = 5 * 60 * 1000;
+
+async function listActorAccounts(cred: LiveCredential): Promise<Array<{ id: string; name: string }>> {
+  const cacheKey = `${cred.region}|${cred.apiKey}|${cred.accountId}`;
+  const cached = discoveryCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < DISCOVERY_TTL_MS) return cached.accounts;
+
+  let accounts: Array<{ id: string; name: string }> = [];
+  try {
+    const cfg: NrConfig = { apiKey: cred.apiKey, accountId: cred.accountId, region: cred.region };
+    accounts = await listNrAccounts(cfg);
+  } catch {
+    // Fall back to the linked account id alone.
+  }
+  if (!accounts.length) {
+    accounts = [{ id: cred.accountId, name: cred.name || `New Relic ${cred.accountId}` }];
+  }
+  discoveryCache.set(cacheKey, { ts: Date.now(), accounts });
+  return accounts;
+}
+
+async function loadCustomerAccountMap(): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>();
+  try {
+    const rows = await chSelect<{ value: string }>(
+      `SELECT anyLast(value) AS value
+       FROM eventscale.app_config
+       WHERE key = 'nrql_customer_accounts'`
+    );
+    const raw = String(rows[0]?.value || "").trim();
+    if (!raw) return map;
+    const parsed = JSON.parse(raw);
+    const add = (customerRaw: unknown, idsRaw: unknown) => {
+      const customer = String(customerRaw || "").trim().toLowerCase();
+      if (!customer) return;
+      const ids = (Array.isArray(idsRaw) ? idsRaw : [idsRaw])
+        .map((id) => String(id ?? "").trim())
+        .filter(Boolean);
+      if (!ids.length) return;
+      const current = map.get(customer) || [];
+      for (const id of ids) if (!current.includes(id)) current.push(id);
+      map.set(customer, current);
+    };
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (item && typeof item === "object") {
+          const row = item as Record<string, unknown>;
+          add(row.customer, row.accountId ?? row.accountIds ?? row.accounts);
+        }
+      }
+    } else if (parsed && typeof parsed === "object") {
+      for (const [customer, ids] of Object.entries(parsed as Record<string, unknown>)) {
+        add(customer, ids);
+      }
+    }
+  } catch {
+    // Optional override map; automatic matching is used when absent.
+  }
+  return map;
+}
+
+function normalizedTokens(value: string): string[] {
+  const lower = String(value || "").trim().toLowerCase();
+  if (!lower) return [];
+  const compact = lower.replace(/[^a-z0-9]/g, "");
+  const parts = lower.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+  return Array.from(new Set([lower, compact, ...parts].filter(Boolean)));
+}
+
+async function customerMatchTokens(customer: string): Promise<Set<string>> {
+  const tokens = new Set(normalizedTokens(customer));
+  try {
+    const records = await listCustomerRecords();
+    const lower = customer.trim().toLowerCase();
+    const compact = lower.replace(/[^a-z0-9]/g, "");
+    for (const rec of records) {
+      const nameLower = String(rec.name || "").trim().toLowerCase();
+      const nameCompact = nameLower.replace(/[^a-z0-9]/g, "");
+      const aliasKeys = (rec.aliases || []).map((a) => String(a || "").trim().toLowerCase());
+      const matches =
+        nameLower === lower ||
+        nameCompact === compact ||
+        aliasKeys.some((a) => a === lower || a.replace(/[^a-z0-9]/g, "") === compact);
+      if (!matches) continue;
+      for (const value of [rec.name, ...(rec.aliases || [])]) {
+        for (const token of normalizedTokens(value)) tokens.add(token);
+      }
+    }
+  } catch {
+    // Match on the raw customer name alone.
+  }
+  return tokens;
+}
+
+function accountMatchesCustomer(accountName: string, tokens: Set<string>): boolean {
+  const lower = String(accountName || "").trim().toLowerCase();
+  if (!lower) return false;
+  const compact = lower.replace(/[^a-z0-9]/g, "");
+  if (tokens.has(lower) || (compact && tokens.has(compact))) return true;
+  const parts = lower.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+  return parts.some((t) => tokens.has(t));
+}
+
+function isNoiseAccountName(name: string): boolean {
+  return /storage account/i.test(String(name || ""));
+}
+
+async function resolveLiveAccounts(customer?: string): Promise<{
+  accounts: LiveAccount[];
+  fallbackAccounts: LiveAccount[];
+}> {
+  const providerAccounts = await listAccounts(true);
+  const credentials: LiveCredential[] = [];
+  for (const acc of providerAccounts) {
+    const cfg = (acc.config || {}) as Record<string, unknown>;
+    if (
+      acc.provider !== "newrelic" ||
+      acc.status === "demo" ||
+      acc.status === "disabled" ||
+      cfg.demo ||
+      !cfg.apiKey ||
+      !cfg.accountId
+    ) continue;
+    credentials.push({
+      providerId: acc.id,
+      name: acc.name,
+      apiKey: String(cfg.apiKey),
+      accountId: String(cfg.accountId),
+      region: String(cfg.region || "us").toLowerCase() === "eu" ? "eu" : "us",
+    });
+  }
+  if (!credentials.length) return { accounts: [], fallbackAccounts: [] };
+
+  const discovered = new Map<string, LiveAccount>();
+  await Promise.all(
+    credentials.map(async (cred) => {
+      const actorAccounts = await listActorAccounts(cred);
+      for (const actor of actorAccounts) {
+        const id = String(actor.id);
+        const key = `${cred.region}|${id}`;
+        const existing = discovered.get(key);
+        if (!existing) {
+          discovered.set(key, {
+            accountId: id,
+            name: String(actor.name || cred.name || `New Relic ${id}`),
+            apiKey: cred.apiKey,
+            region: cred.region,
+            providerId: cred.providerId,
+            isLinkedDefault: id === cred.accountId,
+          });
+        } else if (id === cred.accountId) {
+          existing.isLinkedDefault = true;
+        }
+      }
+    })
+  );
+
+  const allAccounts = Array.from(discovered.values());
+  const linkKeys = new Set(credentials.map((c) => `${c.region}|${c.accountId}`));
+  const linkedAccounts = allAccounts.filter((a) => linkKeys.has(`${a.region}|${a.accountId}`));
+
+  if (!customer || !customer.trim()) {
+    return {
+      accounts: allAccounts.filter((a) => !isNoiseAccountName(a.name)),
+      fallbackAccounts: linkedAccounts,
+    };
+  }
+
+  const normalized = customer.trim().toLowerCase();
+  const compact = normalized.replace(/[^a-z0-9]/g, "");
+  const mapping = await loadCustomerAccountMap();
+  let mappedIds = mapping.get(normalized) || [];
+  if (!mappedIds.length) {
+    for (const [key, value] of mapping.entries()) {
+      if (key.replace(/[^a-z0-9]/g, "") === compact) {
+        mappedIds = value;
+        break;
+      }
+    }
+  }
+  if (mappedIds.length) {
+    const matched = allAccounts.filter(
+      (a) => mappedIds.includes(a.accountId) || mappedIds.includes(`${a.region}:${a.accountId}`)
+    );
+    if (matched.length) return { accounts: matched, fallbackAccounts: linkedAccounts };
+    const first = credentials[0];
+    return {
+      accounts: mappedIds.map((rawId) => {
+        const [maybeRegion, maybeId] = rawId.includes(":") ? rawId.split(":") : ["", rawId];
+        const region = (maybeRegion === "eu" ? "eu" : first.region) as "us" | "eu";
+        return {
+          accountId: maybeId || rawId,
+          name: `New Relic ${maybeId || rawId}`,
+          apiKey: first.apiKey,
+          region,
+          providerId: first.providerId,
+          isLinkedDefault: false,
+        };
+      }),
+      fallbackAccounts: linkedAccounts,
+    };
+  }
+
+  const tokens = await customerMatchTokens(customer);
+  const matchedByName = allAccounts.filter(
+    (a) => !isNoiseAccountName(a.name) && accountMatchesCustomer(a.name, tokens)
+  );
+  if (matchedByName.length) {
+    return { accounts: matchedByName, fallbackAccounts: linkedAccounts };
+  }
+  return {
+    accounts: linkedAccounts.length ? linkedAccounts : allAccounts.filter((a) => !isNoiseAccountName(a.name)),
+    fallbackAccounts: linkedAccounts,
+  };
+}
+
 const liveCache = new Map<string, { ts: number; result: LiveTrafficResult }>();
 const LIVE_CACHE_TTL_MS = 60 * 1000;
 const LIVE_CACHE_MAX = 80;
 
 /**
  * Query New Relic live for an event window and return request counts by
- * canonical customer + endpoint.
+ * canonical customer + endpoint. Customers are routed to the New Relic
+ * account that owns them (explicit mapping, account-name match, or the linked
+ * default account).
  */
 export async function queryLiveTrafficByCustomerEndpoint(
   startMs: number,
-  endMs: number
+  endMs: number,
+  customer?: string
 ): Promise<LiveTrafficResult> {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
     return { ok: false, rows: [], totalRequests: 0, matchedRequests: 0, error: "Invalid window" };
   }
-  const cacheKey = `${startMs}|${Math.floor(endMs / 60000)}`;
+  const customerKey = String(customer || "").trim().toLowerCase();
+  const cacheKey = `${startMs}|${Math.floor(endMs / 60000)}|${customerKey || "*"}`;
   const cached = liveCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < LIVE_CACHE_TTL_MS) return cached.result;
 
@@ -330,19 +568,8 @@ export async function queryLiveTrafficByCustomerEndpoint(
   const cfg = await loadConfig();
   const q = buildWindowQuery(cfg.query, startIso, endIso);
 
-  const accounts = await listAccounts(true);
-  const nrAccounts = accounts.filter((a) => {
-    const c = (a.config || {}) as Record<string, unknown>;
-    return (
-      a.provider === "newrelic" &&
-      a.status !== "demo" &&
-      a.status !== "disabled" &&
-      !c.demo &&
-      !!c.apiKey &&
-      !!c.accountId
-    );
-  });
-  if (!nrAccounts.length) {
+  const { accounts: queryAccounts, fallbackAccounts } = await resolveLiveAccounts(customer);
+  if (!queryAccounts.length) {
     const result: LiveTrafficResult = {
       ok: false,
       rows: [],
@@ -361,32 +588,49 @@ export async function queryLiveTrafficByCustomerEndpoint(
   let accountsQueried = 0;
   let totalRequests = 0;
   let matchedRequests = 0;
+  const queriedKeys = new Set<string>();
 
-  for (const account of nrAccounts) {
-    try {
-      const results = await runNrql(account.config as NrConfig, q);
-      accountsQueried += 1;
-      for (const row of results) {
-        const count = readCount(row);
-        if (count <= 0) continue;
-        totalRequests += count;
-        const facets = readFacets(row);
-        const resolved = resolveFacet(facets, cfg, ctx);
-        if (!resolved.customer) continue;
-        matchedRequests += count;
+  async function runAccounts(accountList: LiveAccount[]): Promise<void> {
+    for (const account of accountList) {
+      const key = `${account.region}|${account.accountId}`;
+      if (queriedKeys.has(key)) continue;
+      queriedKeys.add(key);
+      try {
+        const results = await runNrql(
+          { apiKey: account.apiKey, accountId: account.accountId, region: account.region },
+          q
+        );
+        accountsQueried += 1;
+        for (const row of results) {
+          const count = readCount(row);
+          if (count <= 0) continue;
+          totalRequests += count;
+          const facets = readFacets(row);
+          const resolved = resolveFacet(facets, cfg, ctx);
+          if (!resolved.customer) continue;
+          matchedRequests += count;
 
-        const customerKey = resolved.customer.toLowerCase();
-        const endpointKey = resolved.endpoint.toLowerCase();
-        const key = `${customerKey}|${endpointKey}`;
-        const cur = agg.get(key);
-        if (cur) cur.requests += count;
-        else agg.set(key, { customer: resolved.customer, endpoint: resolved.endpoint, requests: count });
+          const resolvedCustomerKey = resolved.customer.toLowerCase();
+          const endpointKey = resolved.endpoint.toLowerCase();
+          const rowKey = `${resolvedCustomerKey}|${endpointKey}`;
+          const cur = agg.get(rowKey);
+          if (cur) cur.requests += count;
+          else agg.set(rowKey, { customer: resolved.customer, endpoint: resolved.endpoint, requests: count });
+        }
+      } catch (err) {
+        accountErrors.push(
+          `${account.name || account.accountId}: ${err instanceof Error ? err.message : String(err)}`
+        );
       }
-    } catch (err) {
-      accountErrors.push(
-        `${account.name || account.id}: ${err instanceof Error ? err.message : String(err)}`
-      );
     }
+  }
+
+  await runAccounts(queryAccounts);
+
+  // If routing matched an account but it has no rows for this window, also
+  // try the linked default account(s) in case the customer lives there.
+  if (customerKey && agg.size === 0 && fallbackAccounts.length) {
+    await runAccounts(fallbackAccounts);
   }
 
   if (!accountsQueried) {

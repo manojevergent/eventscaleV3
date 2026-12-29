@@ -327,7 +327,7 @@ export async function getTrafficSplit(
     ),
     canonicalCustomerNames(),
     shouldTryLive
-      ? queryLiveTrafficByCustomerEndpoint(startMs, effectiveEnd).catch((err) => ({
+      ? queryLiveTrafficByCustomerEndpoint(startMs, effectiveEnd, customer).catch((err) => ({
           ok: false,
           rows: [],
           totalRequests: 0,
@@ -367,7 +367,7 @@ export async function getLiveTrafficSummary(
   if (!Number.isFinite(startMs) || !Number.isFinite(effectiveEnd) || effectiveEnd <= startMs) return null;
 
   const [live, canonical] = await Promise.all([
-    queryLiveTrafficByCustomerEndpoint(startMs, effectiveEnd).catch(() => null),
+    queryLiveTrafficByCustomerEndpoint(startMs, effectiveEnd, customer).catch(() => null),
     canonicalCustomerNames(),
   ]);
   if (!live?.ok || !live.rows.length) return null;
