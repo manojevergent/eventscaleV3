@@ -1947,92 +1947,95 @@ export default function PlannedEventsPage() {
                                   </div>
                                 ) : null}
 
-                                {/* Per-event analysis window */}
-                                <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-background px-3 py-2.5">
-                                  <Clock3 className="h-4 w-4 text-primary" />
-                                  <span className="text-xs font-medium">This event's window:</span>
-                                  <span className="text-xs text-muted-foreground">pre-buffer</span>
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    max={48}
-                                    value={bufferDrafts[ev.id]?.pre ?? ev.preBufferHours ?? 2}
-                                    onChange={(e) =>
-                                      setBufferDrafts((prev) => ({
-                                        ...prev,
-                                        [ev.id]: { pre: Number(e.target.value), post: prev[ev.id]?.post ?? ev.postBufferHours ?? 1 },
-                                      }))
-                                    }
-                                    className="w-14 rounded bg-muted px-1.5 py-1 text-center font-mono text-xs"
-                                    aria-label="Pre-event buffer hours"
-                                  />
-                                  <span className="text-xs text-muted-foreground">h · post-buffer</span>
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    max={48}
-                                    value={bufferDrafts[ev.id]?.post ?? ev.postBufferHours ?? 1}
-                                    onChange={(e) =>
-                                      setBufferDrafts((prev) => ({
-                                        ...prev,
-                                        [ev.id]: { pre: prev[ev.id]?.pre ?? ev.preBufferHours ?? 2, post: Number(e.target.value) },
-                                      }))
-                                    }
-                                    className="w-14 rounded bg-muted px-1.5 py-1 text-center font-mono text-xs"
-                                    aria-label="Post-event buffer hours"
-                                  />
-                                  <span className="text-xs text-muted-foreground">h</span>
-                                  <Button
-                                    size="sm"
-                                    className="ml-auto h-7 px-3 text-xs"
-                                    onClick={() => applyBuffers(ev)}
-                                    disabled={savingBuffers === ev.id}
-                                  >
-                                    {savingBuffers === ev.id ? "Applying…" : "Apply window & re-analyze"}
-                                  </Button>
-                                </div>
-
-                                {/* Manual baseline override */}
-                                <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-background px-3 py-2.5">
-                                  <Info className="h-4 w-4 text-primary" />
-                                  <span className="text-xs font-medium">Baseline cost:</span>
-                                  <span className="text-xs text-muted-foreground">$/day</span>
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    step={1}
-                                    placeholder={an?.hourlyBaselineUsd ? `auto (${fmtCurrency(an.hourlyBaselineUsd * 24)}/day)` : "auto (14-day median)"}
-                                    value={baselineDrafts[ev.id] ?? (ev.manualBaselineDailyUsd != null ? String(ev.manualBaselineDailyUsd) : "")}
-                                    onChange={(e) => setBaselineDrafts((prev) => ({ ...prev, [ev.id]: e.target.value }))}
-                                    className="w-28 rounded bg-muted px-1.5 py-1 text-center font-mono text-xs"
-                                    aria-label="Manual baseline cost per day USD"
-                                  />
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-7 px-3 text-xs"
-                                    onClick={() => void saveBaseline(ev)}
-                                    disabled={savingBaseline === ev.id}
-                                  >
-                                    {savingBaseline === ev.id ? "Saving…" : "Apply & re-analyze"}
-                                  </Button>
-                                  {ev.manualBaselineDailyUsd != null && (
+                                {/* Per-event analysis window + manual baseline on one row */}
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border bg-background px-3 py-2.5">
+                                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                    <Clock3 className="h-4 w-4 shrink-0 text-primary" />
+                                    <span className="text-xs font-medium">This event's window:</span>
+                                    <span className="text-xs text-muted-foreground">pre-buffer</span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={48}
+                                      value={bufferDrafts[ev.id]?.pre ?? ev.preBufferHours ?? 2}
+                                      onChange={(e) =>
+                                        setBufferDrafts((prev) => ({
+                                          ...prev,
+                                          [ev.id]: { pre: Number(e.target.value), post: prev[ev.id]?.post ?? ev.postBufferHours ?? 1 },
+                                        }))
+                                      }
+                                      className="w-14 rounded bg-muted px-1.5 py-1 text-center font-mono text-xs"
+                                      aria-label="Pre-event buffer hours"
+                                    />
+                                    <span className="text-xs text-muted-foreground">h · post-buffer</span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={48}
+                                      value={bufferDrafts[ev.id]?.post ?? ev.postBufferHours ?? 1}
+                                      onChange={(e) =>
+                                        setBufferDrafts((prev) => ({
+                                          ...prev,
+                                          [ev.id]: { pre: prev[ev.id]?.pre ?? ev.preBufferHours ?? 2, post: Number(e.target.value) },
+                                        }))
+                                      }
+                                      className="w-14 rounded bg-muted px-1.5 py-1 text-center font-mono text-xs"
+                                      aria-label="Post-event buffer hours"
+                                    />
+                                    <span className="text-xs text-muted-foreground">h</span>
                                     <Button
                                       size="sm"
-                                      variant="ghost"
-                                      className="h-7 px-2 text-xs text-muted-foreground"
-                                      onClick={() => {
-                                        setBaselineDrafts((prev) => { const next = { ...prev }; delete next[ev.id]; return next; });
-                                        void saveBaseline(ev, null);
-                                      }}
+                                      className="h-7 px-3 text-xs"
+                                      onClick={() => applyBuffers(ev)}
+                                      disabled={savingBuffers === ev.id}
+                                    >
+                                      {savingBuffers === ev.id ? "Applying…" : "Apply window & re-analyze"}
+                                    </Button>
+                                  </div>
+
+                                  <span className="hidden h-5 w-px shrink-0 bg-border lg:inline-block" aria-hidden="true" />
+
+                                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                    <Info className="h-4 w-4 shrink-0 text-primary" />
+                                    <span className="text-xs font-medium">Baseline cost:</span>
+                                    <span className="text-xs text-muted-foreground">$/day</span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step={1}
+                                      placeholder={an?.hourlyBaselineUsd ? `auto (${fmtCurrency(an.hourlyBaselineUsd * 24)}/day)` : "auto (14-day median)"}
+                                      value={baselineDrafts[ev.id] ?? (ev.manualBaselineDailyUsd != null ? String(ev.manualBaselineDailyUsd) : "")}
+                                      onChange={(e) => setBaselineDrafts((prev) => ({ ...prev, [ev.id]: e.target.value }))}
+                                      className="w-28 rounded bg-muted px-1.5 py-1 text-center font-mono text-xs"
+                                      aria-label="Manual baseline cost per day USD"
+                                    />
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 px-3 text-xs"
+                                      onClick={() => void saveBaseline(ev)}
                                       disabled={savingBaseline === ev.id}
                                     >
-                                      Use auto
+                                      {savingBaseline === ev.id ? "Saving…" : "Apply & re-analyze"}
                                     </Button>
-                                  )}
-                                  {ev.manualBaselineDailyUsd != null && (
-                                    <Badge variant="secondary" className="ml-auto text-[10px]">manual override</Badge>
-                                  )}
+                                    {ev.manualBaselineDailyUsd != null && (
+                                      <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        className="h-7 px-2 text-xs text-muted-foreground"
+                                        onClick={() => {
+                                          setBaselineDrafts((prev) => { const next = { ...prev }; delete next[ev.id]; return next; });
+                                          void saveBaseline(ev, null);
+                                        }}
+                                        disabled={savingBaseline === ev.id}
+                                      >
+                                        Use auto
+                                      </Button>
+                                    )}
+                                    {ev.manualBaselineDailyUsd != null && (
+                                      <Badge variant="secondary" className="text-[10px]">manual override</Badge>
+                                    )}
+                                  </div>
                                 </div>
 
                                 {an?.trafficSource ? (
