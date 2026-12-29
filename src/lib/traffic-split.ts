@@ -9,8 +9,11 @@
 // of requests represented by a row is calls_per_minute * 60.
 
 import { chSelect } from "@/lib/clickhouse";
+import { queryLiveTrafficByCustomerEndpoint } from "@/lib/newrelic-live-traffic";
 
 const HOUR_MS = 3600000;
+const DAY_MS = 86400000;
+const LIVE_RETENTION_MS = 30 * DAY_MS;
 
 export type ApiOperation = "read" | "write";
 
@@ -52,8 +55,10 @@ export interface EventTrafficSummary {
   hasData: boolean;
 }
 
+export type TrafficSplitSource = "newrelic-live" | "newrelic-metrics";
+
 export interface EventTrafficSplit extends EventTrafficSummary {
-  source: "newrelic-metrics";
+  source: TrafficSplitSource;
   windowStart: string;
   windowEnd: string;
   windowHours: number;
@@ -96,9 +101,9 @@ function parseChTime(raw: string): number {
   return new Date(s).getTime();
 }
 
-function emptySplit(startMs: number, endMs: number): EventTrafficSplit {
+function emptySplit(startMs: number, endMs: number, source: TrafficSplitSource = "newrelic-metrics"): EventTrafficSplit {
   return {
-    source: "newrelic-metrics",
+    source,
     windowStart: Number.isFinite(startMs) ? new Date(startMs).toISOString() : "",
     windowEnd: Number.isFinite(endMs) ? new Date(endMs).toISOString() : "",
     windowHours: Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(0, Math.round(((endMs - startMs) / HOUR_MS) * 100) / 100) : 0,
@@ -148,38 +153,28 @@ interface CustomerAcc {
   endpoints: Map<string, EndpointAcc>;
 }
 
-/**
- * Compute the per-customer and per-endpoint read/write request split for a
- * window from the hourly New Relic ledger.
- */
-export async function getTrafficSplit(startMs: number, endMs: number): Promise<EventTrafficSplit> {
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
-    return emptySplit(startMs, endMs);
-  }
+interface TrafficInputRow {
+  customer: string;
+  endpoint: string;
+  requests: number;
+}
 
-  const [rows, canonical] = await Promise.all([
-    chSelect<{ customer_name: string; transaction_name: string; cpm: string }>(
-      `SELECT customer_name, transaction_name, sum(calls_per_minute) AS cpm
-       FROM eventscale.newrelic_metrics
-       WHERE timestamp >= {start:String} AND timestamp < {end:String}
-       GROUP BY customer_name, transaction_name`,
-      { start: formatChTime(startMs), end: formatChTime(endMs) }
-    ),
-    canonicalCustomerNames(),
-  ]);
-
+function buildTrafficSplit(
+  rows: TrafficInputRow[],
+  startMs: number,
+  endMs: number,
+  canonical: Map<string, string>,
+  source: TrafficSplitSource
+): EventTrafficSplit {
   const byCustomer = new Map<string, CustomerAcc>();
 
   for (const row of rows) {
-    const rawCustomer = String(row.customer_name || "").trim();
+    const rawCustomer = String(row.customer || "").trim();
     const customerKey = rawCustomer.toLowerCase();
-    if (!customerKey) continue;
+    const requests = Number(row.requests) || 0;
+    if (!customerKey || requests <= 0) continue;
 
-    const cpm = Number(row.cpm) || 0;
-    const requests = cpm * 60;
-    if (requests <= 0) continue;
-
-    const displayEndpoint = normalizeEndpoint(String(row.transaction_name || ""));
+    const displayEndpoint = normalizeEndpoint(String(row.endpoint || ""));
     const endpointKey = displayEndpoint.toLowerCase();
     const operation = classifyApiOperation(displayEndpoint);
 
@@ -252,7 +247,7 @@ export async function getTrafficSplit(startMs: number, endMs: number): Promise<E
     .sort((a, b) => b.requests - a.requests);
 
   const totalRequests = totalRead + totalWrite;
-  const split = emptySplit(startMs, endMs);
+  const split = emptySplit(startMs, endMs, source);
   return {
     ...split,
     totalRequests: Math.round(totalRequests),
@@ -265,6 +260,93 @@ export async function getTrafficSplit(startMs: number, endMs: number): Promise<E
     hasData: totalRequests > 0,
     customerRows,
     endpointRows,
+  };
+}
+
+/**
+ * Compute the per-customer and per-endpoint read/write request split for a
+ * window. Recent windows are queried live from New Relic (authoritative and
+ * includes every customer/endpoint); older windows use the hourly ClickHouse
+ * ledger.
+ */
+export async function getTrafficSplit(startMs: number, endMs: number): Promise<EventTrafficSplit> {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    return emptySplit(startMs, endMs);
+  }
+
+  const now = Date.now();
+  const effectiveEnd = Math.min(endMs, now);
+  const shouldTryLive =
+    startMs < effectiveEnd &&
+    startMs < now &&
+    endMs > now - LIVE_RETENTION_MS;
+
+  const [ledgerRows, canonical, live] = await Promise.all([
+    chSelect<{ customer_name: string; transaction_name: string; cpm: string }>(
+      `SELECT customer_name, transaction_name, sum(calls_per_minute) AS cpm
+       FROM eventscale.newrelic_metrics
+       WHERE timestamp >= {start:String} AND timestamp < {end:String}
+       GROUP BY customer_name, transaction_name`,
+      { start: formatChTime(startMs), end: formatChTime(endMs) }
+    ),
+    canonicalCustomerNames(),
+    shouldTryLive
+      ? queryLiveTrafficByCustomerEndpoint(startMs, effectiveEnd).catch((err) => ({
+          ok: false,
+          rows: [],
+          totalRequests: 0,
+          matchedRequests: 0,
+          error: err instanceof Error ? err.message : String(err),
+        }))
+      : Promise.resolve(null),
+  ]);
+
+  if (live?.ok && live.rows.length) {
+    return buildTrafficSplit(live.rows, startMs, endMs, canonical, "newrelic-live");
+  }
+  if (live && !live.ok) {
+    console.warn("[traffic-split] live New Relic query unavailable, using ledger:", live.error);
+  }
+
+  const ledgerInputs: TrafficInputRow[] = ledgerRows.map((row) => ({
+    customer: String(row.customer_name || ""),
+    endpoint: String(row.transaction_name || ""),
+    requests: (Number(row.cpm) || 0) * 60,
+  }));
+  return buildTrafficSplit(ledgerInputs, startMs, endMs, canonical, "newrelic-metrics");
+}
+
+/** Compact read/write summary from the live New Relic query (for event cards). */
+export async function getLiveTrafficSummary(startMs: number, endMs: number): Promise<EventTrafficSummary | null> {
+  const now = Date.now();
+  const effectiveEnd = Math.min(endMs, now);
+  if (!Number.isFinite(startMs) || !Number.isFinite(effectiveEnd) || effectiveEnd <= startMs) return null;
+
+  const live = await queryLiveTrafficByCustomerEndpoint(startMs, effectiveEnd).catch(() => null);
+  if (!live?.ok || !live.rows.length) return null;
+
+  let read = 0;
+  let write = 0;
+  const customers = new Set<string>();
+  const endpoints = new Set<string>();
+  for (const row of live.rows) {
+    const endpoint = normalizeEndpoint(row.endpoint);
+    if (classifyApiOperation(endpoint) === "read") read += row.requests;
+    else write += row.requests;
+    customers.add(row.customer.toLowerCase());
+    endpoints.add(endpoint.toLowerCase());
+  }
+  const total = read + write;
+  if (total <= 0) return null;
+  return {
+    totalRequests: Math.round(total),
+    readRequests: Math.round(read),
+    writeRequests: Math.round(write),
+    readPct: pct(read, total),
+    writePct: pct(write, total),
+    customers: customers.size,
+    endpoints: endpoints.size,
+    hasData: true,
   };
 }
 

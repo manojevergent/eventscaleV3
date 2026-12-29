@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listEvents } from "@/lib/events";
 import { requireRole } from "@/lib/guard";
-import { getTrafficSummariesForWindows } from "@/lib/traffic-split";
+import { getLiveTrafficSummary, getTrafficSummariesForWindows } from "@/lib/traffic-split";
 
 export async function GET(request: NextRequest) {
   const guard = await requireRole(request, "events.view");
@@ -25,6 +25,28 @@ export async function GET(request: NextRequest) {
     );
 
   const summaries = windows.length ? await getTrafficSummariesForWindows(windows) : {};
+
+  // Ledger rows can lag behind New Relic by hours (or only cover some
+  // customers). For active events and events that closed in the last day,
+  // fill any missing card summaries from live New Relic in small batches.
+  const liveTargets = windows
+    .filter(
+      (w) =>
+        !summaries[w.id]?.hasData &&
+        w.startMs < now &&
+        w.endMs > now - 24 * 3600000
+    )
+    .slice(0, 12);
+  for (let i = 0; i < liveTargets.length; i += 4) {
+    const batch = liveTargets.slice(i, i + 4);
+    await Promise.all(
+      batch.map(async (w) => {
+        const live = await getLiveTrafficSummary(w.startMs, w.endMs);
+        if (live) summaries[w.id] = live;
+      })
+    );
+  }
+
   return NextResponse.json({
     events: events.map((e) => ({ ...e, traffic: summaries[e.id] ?? null })),
   });

@@ -41,7 +41,9 @@ export function TrafficSplitPanel({
         </div>
         {split && split.hasData ? (
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge variant="outline" className="text-[10px]">New Relic hourly ledger</Badge>
+            <Badge variant="outline" className="text-[10px]">
+              {split.source === "newrelic-live" ? "New Relic live" : "New Relic hourly ledger"}
+            </Badge>
             <span className="text-[10px] font-mono text-muted-foreground">
               {fmtWindow(split.windowStart)} {" -> "} {fmtWindow(split.windowEnd)}
               {split.windowHours ? ` (${split.windowHours}h)` : ""}
