@@ -60,14 +60,18 @@ export async function triggerScrape(accountId: string): Promise<ScrapeSummary> {
       console.warn("[scraper] customer auto-link skipped:", err);
     }
     const estMonthlyCost = assets.reduce((a, x) => a + (x.estMonthlyCost || 0), 0);
-    const nowIso = new Date().toISOString();
-    await updateAccountStatus(account.id, status, nowIso);
 
-    // Populate the cost ledger from AWS Cost Explorer (real data).
+    // Populate the cost ledger from AWS Cost Explorer (real data) before
+    // marking the account as freshly synced. A failed cost ingest keeps the
+    // previous last_sync_at so catch-up / retries are not suppressed.
+    let costError: string | undefined;
     if (account.provider === "aws") {
-      const costError = await ingestAwsCostHistory(account);
+      costError = await ingestAwsCostHistory(account);
       if (costError) console.error("[scraper] cost ingest:", costError);
     }
+
+    const nowIso = new Date().toISOString();
+    await updateAccountStatus(account.id, status, costError ? undefined : nowIso);
 
     return {
       accountId: account.id,
@@ -77,6 +81,7 @@ export async function triggerScrape(accountId: string): Promise<ScrapeSummary> {
       assets: assets.length,
       estMonthlyCost: Math.round(estMonthlyCost * 100) / 100,
       durationMs: Date.now() - started,
+      error: costError,
     };
   } catch (err) {
     await updateAccountStatus(account.id, "error");
@@ -175,6 +180,12 @@ export async function ingestAwsCostHistory(
       await chInsertRows("eventscale.resource_cost", batch.slice(i, i + chunk));
     }
     console.log("[scraper] cost ledger ingested", batch.length, "hourly rows for", account.id, `(${minDate} to ${maxDate})`);
+    try {
+      const { invalidateEventAnalysisCache } = await import("@/lib/event-calendar");
+      invalidateEventAnalysisCache();
+    } catch {
+      /* cache invalidation is best-effort */
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[scraper] cost ledger ingest failed:", msg);

@@ -20,6 +20,7 @@ import { Label } from "@/components/ui/label";
 import { LoadingChart } from "@/components/charts";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { fmtCurrency, fmtDateTime, fmtHourly } from "@/lib/format";
+import { useSelectedAccount } from "@/lib/use-account";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -170,8 +171,10 @@ interface SavedView {
 }
 
 export default function PlannedEventsPage() {
+  const { accountId: selectedAccountId, accounts: providerAccounts } = useSelectedAccount();
   const [events, setEvents] = useState<PlannedEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [syncingAwsCosts, setSyncingAwsCosts] = useState(false);
   const [tab, setTab] = useState<"scheduled" | "upcoming" | "active" | "past">("past");
   const [selectedCustomer, setSelectedCustomer] = useState<string>("all");
   const [zeroCostOnly, setZeroCostOnly] = useState(true);
@@ -361,6 +364,63 @@ export default function PlannedEventsPage() {
       setEvents([]);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function syncAwsCosts() {
+    if (syncingAwsCosts) return;
+    setSyncingAwsCosts(true);
+    try {
+      let awsAccounts = providerAccounts.filter((a) => a.provider === "aws");
+      if (!awsAccounts.length) {
+        const provRes = await fetch("/api/providers");
+        const provJson = await provRes.json().catch(() => ({}));
+        awsAccounts = (provJson.accounts || []).filter((a: { provider?: string }) => a.provider === "aws");
+      }
+      const selected = selectedAccountId ? awsAccounts.filter((a) => a.id === selectedAccountId) : [];
+      const targets = selected.length ? selected : awsAccounts;
+      if (!targets.length) {
+        toast.error("No AWS account configured", {
+          description: "Connect an AWS account under Settings → Cloud provider accounts first.",
+        });
+        return;
+      }
+
+      const errors: string[] = [];
+      let synced = 0;
+      for (const acc of targets) {
+        const res = await fetch("/api/scrape", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ accountId: acc.id }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || json.ok === false) {
+          errors.push(`${acc.name}: ${json.error || "Sync failed"}`);
+          continue;
+        }
+        if (json.summary?.error) errors.push(`${acc.name}: ${json.summary.error}`);
+        else synced += 1;
+      }
+
+      // Recompute planned-event costs from the refreshed hourly ledger.
+      setAnalysisMap({});
+      setExpandedEventId(null);
+      await loadEvents();
+
+      if (errors.length && synced === 0) {
+        toast.error("AWS cost sync failed", { description: errors[0] });
+      } else if (errors.length) {
+        toast.warning("AWS sync completed with warnings", { description: errors[0] });
+      } else {
+        toast.success("AWS cost ledger synced", {
+          description: `${synced} AWS account(s) refreshed. Planned event costs are being recomputed.`,
+        });
+      }
+    } catch (err) {
+      toast.error("AWS cost sync failed", { description: err instanceof Error ? err.message : "Unknown error" });
+    } finally {
+      setSyncingAwsCosts(false);
     }
   }
 
@@ -1437,6 +1497,17 @@ export default function PlannedEventsPage() {
             </span>
           )}
           <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void syncAwsCosts()}
+              disabled={syncingAwsCosts || batchComputing}
+              title="Scan AWS account(s), refresh the hourly Cost Explorer ledger, and recompute event costs"
+              className="h-7 gap-1.5 px-2 text-xs"
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", syncingAwsCosts && "animate-spin")} />
+              {syncingAwsCosts ? "Syncing AWS…" : "Sync AWS costs"}
+            </Button>
             <Button
               variant="outline"
               size="sm"
