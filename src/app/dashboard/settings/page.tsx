@@ -93,7 +93,16 @@ export default function SettingsPage() {
     region: string;
     lastSyncAt?: string | null;
   }
+  interface NrSubAccountRow {
+    accountId: string;
+    name: string;
+    region: string;
+    isLinkedDefault: boolean;
+    linkSource: string;
+    linkedCustomers: string[];
+  }
   const [nrAccounts, setNrAccounts] = useState<NrAccountRow[]>([]);
+  const [nrSubAccounts, setNrSubAccounts] = useState<NrSubAccountRow[]>([]);
   const [nrForm, setNrForm] = useState({ name: "", apiKey: "", accountId: "", region: "us" });
   const [nrSaving, setNrSaving] = useState(false);
   const [nrRemoving, setNrRemoving] = useState<string | null>(null);
@@ -140,8 +149,10 @@ export default function SettingsPage() {
       } else {
         setNrAccounts([]);
       }
+      setNrSubAccounts(Array.isArray(j.subAccounts) ? j.subAccounts : []);
     } catch {
       setNrAccounts([]);
+      setNrSubAccounts([]);
     }
   }, []);
 
@@ -470,6 +481,49 @@ export default function SettingsPage() {
                   </Button>
                 </div>
               ))}
+            </div>
+          ) : null}
+
+          {nrSubAccounts.length > 0 ? (
+            <div className="space-y-2 rounded-lg border bg-muted/20 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold">Discovered New Relic sub-accounts</p>
+                <span className="text-[10px] text-muted-foreground">
+                  via linked API key · customers routed automatically by name/alias
+                </span>
+              </div>
+              <div className="space-y-1">
+                {nrSubAccounts.map((sub) => (
+                  <div
+                    key={`${sub.region}-${sub.accountId}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-background/70 px-2.5 py-1.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium">{sub.name}</span>
+                      <span className="font-mono text-[10px] text-muted-foreground">
+                        {sub.accountId} · {sub.region}
+                      </span>
+                      {sub.isLinkedDefault ? (
+                        <Badge variant="outline" className="px-1 py-0 text-[9px]">linked default</Badge>
+                      ) : null}
+                    </div>
+                    <span className="text-[10px] text-muted-foreground">
+                      {sub.linkSource === "explicit"
+                        ? `Explicit link: ${sub.linkedCustomers.join(", ")}`
+                        : sub.linkSource === "name-match"
+                          ? `Auto-linked: ${sub.linkedCustomers.join(", ")}`
+                          : sub.linkSource === "default"
+                            ? "Default for customers without a dedicated account"
+                            : "No customer match"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[10px] text-muted-foreground">
+                Sub-accounts are discovered from the linked New Relic API key; only the default account needs to be added above.
+                Customer names/aliases link to matching sub-account names (EPL → EPL, DAZN → DAZN); override with the{" "}
+                <code className="rounded bg-muted px-1 font-mono">nrql_customer_accounts</code> app config if needed.
+              </p>
             </div>
           ) : null}
           <div className="grid gap-3 sm:grid-cols-4">

@@ -430,10 +430,7 @@ function isNoiseAccountName(name: string): boolean {
   return /storage account/i.test(String(name || ""));
 }
 
-async function resolveLiveAccounts(customer?: string): Promise<{
-  accounts: LiveAccount[];
-  fallbackAccounts: LiveAccount[];
-}> {
+async function loadLiveCredentials(): Promise<LiveCredential[]> {
   const providerAccounts = await listAccounts(true);
   const credentials: LiveCredential[] = [];
   for (const acc of providerAccounts) {
@@ -454,8 +451,13 @@ async function resolveLiveAccounts(customer?: string): Promise<{
       region: String(cfg.region || "us").toLowerCase() === "eu" ? "eu" : "us",
     });
   }
-  if (!credentials.length) return { accounts: [], fallbackAccounts: [] };
+  return credentials;
+}
 
+async function discoverLiveAccounts(credentials: LiveCredential[]): Promise<{
+  allAccounts: LiveAccount[];
+  linkedAccounts: LiveAccount[];
+}> {
   const discovered = new Map<string, LiveAccount>();
   await Promise.all(
     credentials.map(async (cred) => {
@@ -479,10 +481,19 @@ async function resolveLiveAccounts(customer?: string): Promise<{
       }
     })
   );
-
   const allAccounts = Array.from(discovered.values());
   const linkKeys = new Set(credentials.map((c) => `${c.region}|${c.accountId}`));
   const linkedAccounts = allAccounts.filter((a) => linkKeys.has(`${a.region}|${a.accountId}`));
+  return { allAccounts, linkedAccounts };
+}
+
+async function resolveLiveAccounts(customer?: string): Promise<{
+  accounts: LiveAccount[];
+  fallbackAccounts: LiveAccount[];
+}> {
+  const credentials = await loadLiveCredentials();
+  if (!credentials.length) return { accounts: [], fallbackAccounts: [] };
+  const { allAccounts, linkedAccounts } = await discoverLiveAccounts(credentials);
 
   if (!customer || !customer.trim()) {
     return {
@@ -537,6 +548,99 @@ async function resolveLiveAccounts(customer?: string): Promise<{
     accounts: linkedAccounts.length ? linkedAccounts : allAccounts.filter((a) => !isNoiseAccountName(a.name)),
     fallbackAccounts: linkedAccounts,
   };
+}
+
+export interface DiscoveredNewRelicAccount {
+  accountId: string;
+  name: string;
+  region: string;
+  isLinkedDefault: boolean;
+  linkSource: "explicit" | "name-match" | "default" | "none";
+  linkedCustomers: string[];
+}
+
+/** Discovered sub-accounts + customer routing for the Settings UI. */
+export async function getNewRelicDiscoveredAccounts(): Promise<{
+  subAccounts: DiscoveredNewRelicAccount[];
+  explicitMappings: Record<string, string[]>;
+}> {
+  const credentials = await loadLiveCredentials();
+  if (!credentials.length) return { subAccounts: [], explicitMappings: {} };
+  const { allAccounts, linkedAccounts } = await discoverLiveAccounts(credentials);
+  const mapping = await loadCustomerAccountMap();
+  const records = await listCustomerRecords();
+
+  const displayByKey = new Map<string, string>();
+  for (const rec of records) {
+    const name = String(rec.name || "").trim();
+    if (!name) continue;
+    displayByKey.set(name.toLowerCase(), name);
+    displayByKey.set(name.toLowerCase().replace(/[^a-z0-9]/g, ""), name);
+    for (const alias of rec.aliases || []) {
+      const a = String(alias || "").trim().toLowerCase();
+      if (!a) continue;
+      if (!displayByKey.has(a)) displayByKey.set(a, name);
+      const compact = a.replace(/[^a-z0-9]/g, "");
+      if (compact && !displayByKey.has(compact)) displayByKey.set(compact, name);
+    }
+  }
+
+  const explicitMappings: Record<string, string[]> = {};
+  for (const [customer, ids] of mapping.entries()) explicitMappings[customer] = ids;
+
+  const linkedKeys = new Set(linkedAccounts.map((a) => `${a.region}|${a.accountId}`));
+  const subAccounts: DiscoveredNewRelicAccount[] = [];
+  for (const acc of allAccounts) {
+    if (isNoiseAccountName(acc.name)) continue;
+    const isLinked = linkedKeys.has(`${acc.region}|${acc.accountId}`) || acc.isLinkedDefault;
+
+    const explicitCustomers: string[] = [];
+    for (const [customer, ids] of mapping.entries()) {
+      if (ids.includes(acc.accountId) || ids.includes(`${acc.region}:${acc.accountId}`)) {
+        const display =
+          displayByKey.get(customer) ||
+          displayByKey.get(customer.replace(/[^a-z0-9]/g, "")) ||
+          customer;
+        explicitCustomers.push(display);
+      }
+    }
+
+    const autoCustomers: string[] = [];
+    for (const rec of records) {
+      const name = String(rec.name || "").trim();
+      if (!name) continue;
+      const tokens = new Set<string>();
+      for (const value of [name, ...(rec.aliases || [])]) {
+        for (const token of normalizedTokens(value)) tokens.add(token);
+      }
+      if (accountMatchesCustomer(acc.name, tokens)) autoCustomers.push(name);
+    }
+
+    const linkedCustomers = Array.from(new Set(explicitCustomers.length ? explicitCustomers : autoCustomers));
+    const linkSource = explicitCustomers.length
+      ? "explicit"
+      : autoCustomers.length
+        ? "name-match"
+        : isLinked
+          ? "default"
+          : "none";
+
+    subAccounts.push({
+      accountId: acc.accountId,
+      name: acc.name,
+      region: acc.region,
+      isLinkedDefault: isLinked,
+      linkSource,
+      linkedCustomers,
+    });
+  }
+
+  subAccounts.sort(
+    (a, b) =>
+      Number(b.isLinkedDefault) - Number(a.isLinkedDefault) ||
+      a.name.localeCompare(b.name)
+  );
+  return { subAccounts, explicitMappings };
 }
 
 const liveCache = new Map<string, { ts: number; result: LiveTrafficResult }>();

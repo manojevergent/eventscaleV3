@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listAccounts, upsertAccount, deleteAccount } from "@/lib/accounts";
 import { requireRole, auditLog } from "@/lib/guard";
+import { getNewRelicDiscoveredAccounts, type DiscoveredNewRelicAccount } from "@/lib/newrelic-live-traffic";
 
 // New Relic accounts are traffic telemetry sources, not cloud billing accounts.
 // Multiple New Relic accounts can be linked; settings lists and removes each
@@ -34,9 +35,22 @@ export async function GET(request: NextRequest) {
   if (guard.denied) return guard.denied;
   const accounts = await listNrAccounts();
   const first = accounts[0];
+  let subAccounts: DiscoveredNewRelicAccount[] = [];
+  let customerAccountMappings: Record<string, string[]> = {};
+  if (accounts.length) {
+    try {
+      const discovery = await getNewRelicDiscoveredAccounts();
+      subAccounts = discovery.subAccounts;
+      customerAccountMappings = discovery.explicitMappings;
+    } catch (err) {
+      console.warn("[newrelic] sub-account discovery failed:", err);
+    }
+  }
   return NextResponse.json({
     connected: accounts.length > 0,
     accounts,
+    subAccounts,
+    customerAccountMappings,
     // Legacy single-account fields kept for callers that still read them.
     name: first?.name,
     status: first?.status,
