@@ -1,7 +1,7 @@
 "use client";
 
-import React from "react";
-import { Activity } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Activity, ChevronDown, ChevronRight } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { fmtCompact, fmtNumber, fmtPct } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -26,6 +26,11 @@ export function TrafficSplitPanel({
   className?: string;
 }) {
   const highlighted = (highlightCustomer || "").trim().toLowerCase();
+  const [endpointsOpen, setEndpointsOpen] = useState(false);
+
+  useEffect(() => {
+    setEndpointsOpen(false);
+  }, [split]);
 
   return (
     <div className={cn("space-y-3 rounded-lg border bg-background p-3", className)}>
@@ -144,87 +149,104 @@ export function TrafficSplitPanel({
                         </td>
                         <td className="px-2.5 py-1.5 text-right font-mono text-sky-600" title={fmtNumber(c.readRequests)}>
                           {fmtCompact(c.readRequests)}
-                          <span className="ml-1 text-[10px] text-muted-foreground">{fmtPct(c.readPct, 0)}</span>
+                          <span className="ml-1 text-[10px] text-muted-foreground">{fmtPct(c.readPct)}</span>
                         </td>
                         <td className="px-2.5 py-1.5 text-right font-mono text-amber-600" title={fmtNumber(c.writeRequests)}>
                           {fmtCompact(c.writeRequests)}
-                          <span className="ml-1 text-[10px] text-muted-foreground">{fmtPct(c.writePct, 0)}</span>
+                          <span className="ml-1 text-[10px] text-muted-foreground">{fmtPct(c.writePct)}</span>
                         </td>
                         <td className="px-2.5 py-1.5 text-right font-mono font-semibold" title={fmtNumber(c.totalRequests)}>
                           {fmtCompact(c.totalRequests)}
                         </td>
                         <td className="px-2.5 py-1.5">
-                          <div className="flex h-1.5 w-24 overflow-hidden rounded-full bg-muted">
-                            <div className="bg-sky-500" style={{ width: `${Math.max(0, Math.min(100, c.readPct))}%` }} />
-                            <div className="bg-amber-500" style={{ width: `${Math.max(0, Math.min(100, c.writePct))}%` }} />
+                          <div className="flex items-center gap-2">
+                            <div className="flex h-1.5 w-20 overflow-hidden rounded-full bg-muted">
+                              <div className="bg-sky-500" style={{ width: `${Math.max(0, Math.min(100, c.readPct))}%` }} />
+                              <div className="bg-amber-500" style={{ width: `${Math.max(0, Math.min(100, c.writePct))}%` }} />
+                            </div>
+                            <span className="whitespace-nowrap text-[10px] font-normal text-muted-foreground">
+                              {fmtPct(c.readPct)} read / {fmtPct(c.writePct)} write
+                            </span>
                           </div>
                         </td>
                       </tr>
                     );
                   })}
-                  <tr className="bg-muted/40 font-semibold">
-                    <td className="px-2.5 py-1.5">Total</td>
-                    <td className="px-2.5 py-1.5 text-right font-mono text-sky-600" title={fmtNumber(split.readRequests)}>
-                      {fmtCompact(split.readRequests)}
-                    </td>
-                    <td className="px-2.5 py-1.5 text-right font-mono text-amber-600" title={fmtNumber(split.writeRequests)}>
-                      {fmtCompact(split.writeRequests)}
-                    </td>
-                    <td className="px-2.5 py-1.5 text-right font-mono" title={fmtNumber(split.totalRequests)}>
-                      {fmtCompact(split.totalRequests)}
-                    </td>
-                    <td className="px-2.5 py-1.5 text-[10px] font-normal text-muted-foreground">
-                      {fmtPct(split.readPct)} read / {fmtPct(split.writePct)} write
-                    </td>
-                  </tr>
+                  {split.customerRows.length > 1 ? (
+                    <tr className="bg-muted/40 font-semibold">
+                      <td className="px-2.5 py-1.5">Total</td>
+                      <td className="px-2.5 py-1.5 text-right font-mono text-sky-600" title={fmtNumber(split.readRequests)}>
+                        {fmtCompact(split.readRequests)}
+                      </td>
+                      <td className="px-2.5 py-1.5 text-right font-mono text-amber-600" title={fmtNumber(split.writeRequests)}>
+                        {fmtCompact(split.writeRequests)}
+                      </td>
+                      <td className="px-2.5 py-1.5 text-right font-mono" title={fmtNumber(split.totalRequests)}>
+                        {fmtCompact(split.totalRequests)}
+                      </td>
+                      <td className="px-2.5 py-1.5 text-[10px] font-normal text-muted-foreground">
+                        {fmtPct(split.readPct)} read / {fmtPct(split.writePct)} write
+                      </td>
+                    </tr>
+                  ) : null}
                 </tbody>
               </table>
             </div>
           </div>
 
           <div className="space-y-1">
-            <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
-              <span>Endpoints ({split.endpointRows.length})</span>
-              <span>sorted by total requests</span>
-            </div>
-            <div className="max-h-60 overflow-auto rounded-md border">
-              <table className="w-full text-xs">
-                <thead className="sticky top-0 z-10 bg-muted/90 backdrop-blur">
-                  <tr className="border-b text-left text-[10px] uppercase tracking-wide text-muted-foreground">
-                    <th className="px-2.5 py-1.5 font-medium">Customer</th>
-                    <th className="px-2.5 py-1.5 font-medium">Endpoint</th>
-                    <th className="px-2.5 py-1.5 font-medium">Type</th>
-                    <th className="px-2.5 py-1.5 text-right font-medium">Requests</th>
-                    <th className="px-2.5 py-1.5 text-right font-medium">Share</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {split.endpointRows.map((r, i) => (
-                    <tr key={`${r.customer}|${r.endpoint}|${i}`} className="border-b last:border-0">
-                      <td className="px-2.5 py-1.5 text-muted-foreground">{r.customer}</td>
-                      <td className="px-2.5 py-1.5 font-mono">{r.endpoint}</td>
-                      <td className="px-2.5 py-1.5">
-                        <Badge
-                          variant="outline"
-                          className={cn(
-                            "px-1.5 py-0 text-[9px] font-semibold",
-                            r.operation === "read"
-                              ? "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-400"
-                              : "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
-                          )}
-                        >
-                          {r.operation === "read" ? "READ" : "WRITE"}
-                        </Badge>
-                      </td>
-                      <td className="px-2.5 py-1.5 text-right font-mono" title={fmtNumber(r.requests)}>
-                        {fmtCompact(r.requests)}
-                      </td>
-                      <td className="px-2.5 py-1.5 text-right font-mono text-muted-foreground">{fmtPct(r.sharePct)}</td>
+            <button
+              type="button"
+              onClick={() => setEndpointsOpen((open) => !open)}
+              aria-expanded={endpointsOpen}
+              className="flex w-full cursor-pointer items-center justify-between rounded-md border bg-muted/30 px-2.5 py-1.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60"
+            >
+              <span className="inline-flex items-center gap-1.5 text-foreground">
+                {endpointsOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                Endpoints ({split.endpointRows.length})
+              </span>
+              <span>{endpointsOpen ? "Click to collapse" : "Click to expand"} · sorted by total requests</span>
+            </button>
+            {endpointsOpen ? (
+              <div className="max-h-60 overflow-auto rounded-md border">
+                <table className="w-full text-xs">
+                  <thead className="sticky top-0 z-10 bg-muted/90 backdrop-blur">
+                    <tr className="border-b text-left text-[10px] uppercase tracking-wide text-muted-foreground">
+                      <th className="px-2.5 py-1.5 font-medium">Customer</th>
+                      <th className="px-2.5 py-1.5 font-medium">Endpoint</th>
+                      <th className="px-2.5 py-1.5 font-medium">Type</th>
+                      <th className="px-2.5 py-1.5 text-right font-medium">Requests</th>
+                      <th className="px-2.5 py-1.5 text-right font-medium">Share</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {split.endpointRows.map((r, i) => (
+                      <tr key={`${r.customer}|${r.endpoint}|${i}`} className="border-b last:border-0">
+                        <td className="px-2.5 py-1.5 text-muted-foreground">{r.customer}</td>
+                        <td className="px-2.5 py-1.5 font-mono">{r.endpoint}</td>
+                        <td className="px-2.5 py-1.5">
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "px-1.5 py-0 text-[9px] font-semibold",
+                              r.operation === "read"
+                                ? "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-400"
+                                : "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                            )}
+                          >
+                            {r.operation === "read" ? "READ" : "WRITE"}
+                          </Badge>
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right font-mono" title={fmtNumber(r.requests)}>
+                          {fmtCompact(r.requests)}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right font-mono text-muted-foreground">{fmtPct(r.sharePct)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
           </div>
         </>
       )}
