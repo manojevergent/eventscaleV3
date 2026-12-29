@@ -820,8 +820,10 @@ export async function getEventInsights(eventId: string, preOverride?: number, po
       `Billing data unavailable — estimated from fleet run rate $${((analysis.hourlyBaselineUsd ?? 0) * 24).toFixed(2)}/day × ${(analysis.windowHours ?? 0).toFixed(1)}h.`
     );
   } else if (incremental > 0) {
+    const belowBaseline = Math.max(0, baselineWindow + incremental - windowTotal);
+    const net = windowTotal - baselineWindow;
     explanation.push(
-      `Window total $${windowTotal.toFixed(2)}; hourly spend above the $${(analysis.hourlyBaselineUsd ?? 0).toFixed(2)}/hr baseline added $${incremental.toFixed(2)} incremental cost (baseline for the window $${baselineWindow.toFixed(2)}).`
+      `Window total $${windowTotal.toFixed(2)}; baseline for window $${baselineWindow.toFixed(2)}; above-baseline incremental $${incremental.toFixed(2)}${belowBaseline > 0.01 ? ` − $${belowBaseline.toFixed(2)} below baseline` : ""} (net vs baseline ${net >= 0 ? "+" : "−"}$${Math.abs(net).toFixed(2)}).`
     );
   } else {
     explanation.push(

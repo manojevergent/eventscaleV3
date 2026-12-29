@@ -59,7 +59,11 @@ export function IncrementalCostInfoButton({
     });
     const incrementalTotal = rows.reduce((s, r) => s + r.counted, 0);
     const actualTotal = rows.reduce((s, r) => s + r.actual, 0);
-    return { baseline, rows, incrementalTotal, actualTotal };
+    const baselineCost = analysis.baselineCostUsd ?? baseline * (analysis.windowHours ?? 0);
+    const incremental = analysis.incrementalCostUsd ?? incrementalTotal;
+    const belowBaseline = Math.max(0, baselineCost + incremental - (analysis.totalCostUsd ?? actualTotal));
+    const netVsBaseline = (analysis.totalCostUsd ?? actualTotal) - baselineCost;
+    return { baseline, rows, incrementalTotal, actualTotal, baselineCost, incremental, belowBaseline, netVsBaseline };
   }, [analysis]);
 
   function buildCopyText(): string {
@@ -89,8 +93,15 @@ export function IncrementalCostInfoButton({
       lines.push(`= ${money(calc.incrementalTotal)}`);
       lines.push("");
       lines.push(`Actual window total: ${money(analysis.totalCostUsd)}`);
-      lines.push(`Baseline for window: ${money(analysis.baselineCostUsd ?? 0)} (${money(calc.baseline)}/hr x ${analysis.windowHours ?? 0}h)`);
-      lines.push(`Incremental cost: ${money(analysis.incrementalCostUsd ?? calc.incrementalTotal)}`);
+      lines.push(`Baseline for window: ${money(calc.baselineCost)} (${money(calc.baseline)}/hr x ${analysis.windowHours ?? 0}h)`);
+      lines.push(`Incremental cost (positive hours above baseline): ${money(calc.incremental)}`);
+      if (calc.belowBaseline > 0.01) {
+        lines.push(`Below-baseline offset (not credited): -${money(calc.belowBaseline)}`);
+      }
+      lines.push(
+        `Reconciliation: ${money(calc.baselineCost)} baseline + ${money(calc.incremental)} incremental${calc.belowBaseline > 0.01 ? ` - ${money(calc.belowBaseline)} below baseline` : ""} = ${money(analysis.totalCostUsd)} window total`
+      );
+      lines.push(`Net difference vs baseline: ${calc.netVsBaseline >= 0 ? "+" : "-"}${money(Math.abs(calc.netVsBaseline))}`);
       lines.push(`Scaled capacity (peak hourly): ${money(analysis.hourlyScaledUsd ?? 0)}/hr`);
     } else if (analysis.costSource === "fleet-estimated") {
       lines.push("Estimated fleet window cost (billing ledger not yet ingested):");
@@ -179,7 +190,7 @@ export function IncrementalCostInfoButton({
                   incremental = Σ max(0, actual hourly cost − {money(baseline)}/hr) over {analysis.windowHours ?? 0}h
                 </code>
                 <p className="mt-2 text-xs text-muted-foreground">
-                  For each hour, subtract the normal baseline hourly rate from that hour&rsquo;s actual cost. Hours below baseline are not counted as negative credits.
+                  For each hour, subtract the normal baseline hourly rate from that hour&rsquo;s actual cost. Hours below baseline are not counted as negative credits; the below-baseline portion is shown separately in the window reconciliation below so the numbers add up to the actual ledger total.
                 </p>
               </div>
 
@@ -210,12 +221,14 @@ export function IncrementalCostInfoButton({
                       ))}
                       <tr className="bg-muted/40 font-semibold">
                         <td className="px-3 py-2">Total</td>
-                        <td className="px-3 py-2 text-right font-mono">{money(calc?.actualTotal ?? analysis.totalCostUsd)}</td>
+                        <td className="px-3 py-2 text-right font-mono">{money(analysis.totalCostUsd)}</td>
                         <td className="px-3 py-2 text-right font-mono text-muted-foreground">
-                          {money(baseline)} × {analysis.windowHours ?? 0}h = {money(analysis.baselineCostUsd ?? 0)}
+                          {money(baseline)} × {analysis.windowHours ?? 0}h = {money(calc?.baselineCost ?? analysis.baselineCostUsd ?? 0)}
                         </td>
-                        <td className="px-3 py-2" />
-                        <td className="px-3 py-2 text-right font-mono text-emerald-600">{money(analysis.incrementalCostUsd ?? 0)}</td>
+                        <td className="px-3 py-2 text-right font-mono">
+                          {(calc?.netVsBaseline ?? 0) >= 0 ? "+" : "−"}{money(Math.abs(calc?.netVsBaseline ?? 0))}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono text-emerald-600">{money(calc?.incremental ?? analysis.incrementalCostUsd ?? 0)}</td>
                       </tr>
                     </tbody>
                   </table>
@@ -224,9 +237,14 @@ export function IncrementalCostInfoButton({
 
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs">
                 <span>
-                  Window total <b className="font-mono">{money(analysis.totalCostUsd)}</b> · baseline for window{" "}
-                  <b className="font-mono">{money(analysis.baselineCostUsd ?? 0)}</b> · incremental{" "}
-                  <b className="font-mono text-emerald-600">{money(analysis.incrementalCostUsd ?? 0)}</b>
+                  Window total <b className="font-mono">{money(analysis.totalCostUsd)}</b> ={" "}
+                  <b className="font-mono">{money(calc?.baselineCost ?? analysis.baselineCostUsd ?? 0)}</b> baseline +{" "}
+                  <b className="font-mono text-emerald-600">{money(calc?.incremental ?? analysis.incrementalCostUsd ?? 0)}</b> incremental
+                  {(calc?.belowBaseline ?? 0) > 0.01 ? (
+                    <>
+                      {" "}− <b className="font-mono">{money(calc?.belowBaseline ?? 0)}</b> below baseline
+                    </>
+                  ) : null}
                 </span>
                 <Button size="sm" variant="outline" className="h-7 gap-1.5 text-xs" onClick={copy}>
                   {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}

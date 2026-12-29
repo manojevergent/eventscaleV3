@@ -1991,7 +1991,17 @@ export default function PlannedEventsPage() {
                                       <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Window total (ties to Cost Explorer)</div>
                                       <div className="font-mono text-sm font-semibold">{fmtCurrency(an.totalCostUsd)}</div>
                                       <div className="text-[10px] text-muted-foreground font-mono">
-                                        {fmtCurrency(an.baselineCostUsd ?? 0)} baseline + {fmtCurrency(an.incrementalCostUsd ?? 0)} incremental
+                                        {(() => {
+                                          const baseline = an.baselineCostUsd ?? 0;
+                                          const incremental = an.incrementalCostUsd ?? 0;
+                                          const belowBaseline = Math.max(0, baseline + incremental - an.totalCostUsd);
+                                          return (
+                                            <>
+                                              {fmtCurrency(baseline)} baseline + {fmtCurrency(incremental)} incremental
+                                              {belowBaseline > 0.01 ? <> − {fmtCurrency(belowBaseline)} below baseline</> : null} = {fmtCurrency(an.totalCostUsd)}
+                                            </>
+                                          );
+                                        })()}
                                       </div>
                                     </div>
                                   </div>
