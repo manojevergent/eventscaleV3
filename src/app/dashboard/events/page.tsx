@@ -22,7 +22,9 @@ import { MetricCard } from "@/components/metric-card";
 import { AwsServiceIcon, resolveAwsService } from "@/components/aws-service-icon";
 import { BarsChart, LoadingChart } from "@/components/charts";
 import { EventTimeline } from "@/components/event-timeline";
+import { TrafficSplitPanel } from "@/components/traffic-split-panel";
 import { fmtCurrency, fmtCurrencyCompact, fmtDateTime, fmtDurationMin } from "@/lib/format";
+import type { EventTrafficSplit, EventTrafficSummary } from "@/lib/traffic-split";
 import { cn } from "@/lib/utils";
 
 interface EventItem {
@@ -33,11 +35,14 @@ interface EventItem {
   status: string;
   startedAt: string;
   endedAt?: string | null;
+  windowStart?: string;
+  windowEnd?: string;
   summary: string;
   severity?: "low" | "medium" | "high";
   durationMin?: number | null;
   impact?: string;
   description?: string;
+  traffic?: EventTrafficSummary | null;
 }
 
 interface EventCostRow extends EventItem {
@@ -104,6 +109,40 @@ export default function EventsPage() {
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<EventItem | null>(null);
   const [cost, setCost] = useState<CostBreakdown | null>(null);
+  const [trafficSplit, setTrafficSplit] = useState<EventTrafficSplit | null>(null);
+  const [trafficLoading, setTrafficLoading] = useState(false);
+  const [trafficError, setTrafficError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!selected?.id) {
+      setTrafficSplit(null);
+      setTrafficError(null);
+      setTrafficLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setTrafficLoading(true);
+    setTrafficError(null);
+    setTrafficSplit(null);
+    fetch(`/api/events/traffic-split?eventId=${encodeURIComponent(selected.id)}`)
+      .then(async (res) => {
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.ok) throw new Error(json.error || "Failed to load API traffic split");
+        return json.split as EventTrafficSplit;
+      })
+      .then((split) => {
+        if (!cancelled) setTrafficSplit(split);
+      })
+      .catch((err) => {
+        if (!cancelled) setTrafficError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setTrafficLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selected]);
 
   useEffect(() => {
     let cancelled = false;
@@ -171,7 +210,7 @@ export default function EventsPage() {
       <EventCostExplorer cost={cost} openDetail={setSelected} />
 
       <Dialog open={!!selected} onOpenChange={(open) => !open && setSelected(null)}>
-        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+        <DialogContent className="max-w-4xl max-h-[85vh] overflow-y-auto">
           {selected ? (
             <>
               <DialogHeader>
@@ -212,6 +251,13 @@ export default function EventsPage() {
                 <DetailStat label="Started" value={fmtDateTime(selected.startedAt)} />
                 <DetailStat label="Ended" value={selected.endedAt ? fmtDateTime(selected.endedAt) : selected.status === "active" ? "Still running" : "—"} />
               </div>
+
+              <TrafficSplitPanel
+                split={trafficSplit}
+                loading={trafficLoading}
+                error={trafficError}
+                highlightCustomer={selected.customer}
+              />
 
               <div className="rounded-md border p-4">
                 <div className="flex items-center gap-2 text-sm font-medium">

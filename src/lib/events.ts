@@ -1,6 +1,7 @@
 import { seeded } from "@/lib/mock";
 import { isMockEnabled } from "@/lib/mock-mode";
 import { chSelect } from "@/lib/clickhouse";
+import type { EventTrafficSummary } from "@/lib/traffic-split";
 
 export interface EventItem {
   id: string;
@@ -9,12 +10,17 @@ export interface EventItem {
   region: string;
   startedAt: string;
   endedAt?: string | null;
+  /** Scheduled event window boundaries (UTC ISO), even for active/future events. */
+  windowStart?: string;
+  windowEnd?: string;
   status: string;
   summary: string;
   severity: "low" | "medium" | "high";
   durationMin?: number | null;
   impact: string;
   description?: string;
+  /** Read/write API request summary for the event window. */
+  traffic?: EventTrafficSummary | null;
 }
 
 const regions = ["us-east-1", "eu-west-1", "ap-south-1"];
@@ -110,6 +116,8 @@ export async function listRealEvents(limit = 100): Promise<EventItem[]> {
         region: r.region || "global",
         startedAt: new Date(start).toISOString(),
         endedAt: now >= end ? new Date(end).toISOString() : null,
+        windowStart: new Date(start).toISOString(),
+        windowEnd: new Date(end).toISOString(),
         status,
         summary: r.summary || "(untitled event)",
         severity: impact >= 70 ? "high" : impact >= 30 ? "medium" : "low",

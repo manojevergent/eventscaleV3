@@ -16,7 +16,8 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { EmptyChart, LoadingChart } from "@/components/charts";
-import { fmtCurrency, fmtDateTime, fmtDurationMin } from "@/lib/format";
+import { fmtCompact, fmtCurrency, fmtDateTime, fmtDurationMin, fmtNumber } from "@/lib/format";
+import type { EventTrafficSummary } from "@/lib/traffic-split";
 import { cn } from "@/lib/utils";
 
 // ---------------------------------------------------------------------------
@@ -39,11 +40,14 @@ interface EventItem {
   status: string;
   startedAt: string;
   endedAt?: string | null;
+  windowStart?: string;
+  windowEnd?: string;
   summary: string;
   severity?: "low" | "medium" | "high";
   durationMin?: number | null;
   impact?: string;
   description?: string;
+  traffic?: EventTrafficSummary | null;
 }
 
 interface EventTimelineProps {
@@ -342,6 +346,16 @@ function JournalCard({ event, cost, onSelect }: { event: EventItem; cost: number
             <span className="inline-flex items-center gap-1">
               <Clock3 className="h-3 w-3" /> {event.durationMin != null ? fmtDurationMin(event.durationMin) : "ongoing"}
             </span>
+            {event.traffic?.hasData ? (
+              <span
+                className="inline-flex items-center gap-1.5 font-mono"
+                title={`${fmtNumber(event.traffic.totalRequests)} requests in event window: ${fmtNumber(event.traffic.readRequests)} READ (get*) / ${fmtNumber(event.traffic.writeRequests)} WRITE (non-get) across ${event.traffic.customers} customer(s)`}
+              >
+                <span className="text-sky-600">READ {fmtCompact(event.traffic.readRequests)}</span>
+                <span className="text-muted-foreground/60">|</span>
+                <span className="text-amber-600">WRITE {fmtCompact(event.traffic.writeRequests)}</span>
+              </span>
+            ) : null}
             <span className="inline-flex items-center gap-1 font-semibold" style={{ color: cost > 0 ? accent : undefined }}>
               <DollarSign className="h-3 w-3" /> {cost > 0 ? fmtCurrency(cost) : "—"}
             </span>

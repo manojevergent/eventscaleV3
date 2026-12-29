@@ -11,6 +11,7 @@ import { DateTimeRangePicker } from "@/components/date-time-range-picker";
 import { IncrementalCostInfoButton } from "@/components/incremental-cost-info";
 import { PlannedEventInsightsPanel, type EventInsightData } from "@/components/planned-event-insights";
 import { PlannedEventsCalendarView } from "@/components/planned-events-calendar-view";
+import { TrafficSplitPanel } from "@/components/traffic-split-panel";
 import { AwsServiceIcon, AwsServiceLabel, resolveAwsService } from "@/components/aws-service-icon";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -21,6 +22,7 @@ import { LoadingChart } from "@/components/charts";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { fmtCurrency, fmtDateTime, fmtHourly } from "@/lib/format";
 import { useSelectedAccount } from "@/lib/use-account";
+import type { EventTrafficSplit } from "@/lib/traffic-split";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -190,6 +192,9 @@ export default function PlannedEventsPage() {
   const [expandedEventId, setExpandedEventId] = useState<string | null>(null);
   const [analysisMap, setAnalysisMap] = useState<Record<string, EventCostAnalysis>>({});
   const [analyzingId, setAnalyzingId] = useState<string | null>(null);
+  const [trafficByEvent, setTrafficByEvent] = useState<Record<string, EventTrafficSplit | null>>({});
+  const [trafficLoading, setTrafficLoading] = useState<Record<string, boolean>>({});
+  const [trafficErrors, setTrafficErrors] = useState<Record<string, string | null>>({});
   const [batchComputing, setBatchComputing] = useState(false);
   // Per-event buffers being edited (staged until Apply; persisted via PATCH).
   const [bufferDrafts, setBufferDrafts] = useState<Record<string, { pre: number; post: number }>>({});
@@ -859,9 +864,32 @@ export default function PlannedEventsPage() {
     }
   }
 
+  async function loadTrafficSplit(ev: PlannedEvent, pre = ev.preBufferHours ?? 2, post = ev.postBufferHours ?? 1) {
+    const startMs = new Date(ev.startsAt).getTime() - pre * 3600000;
+    const endMs = new Date(ev.endsAt).getTime() + post * 3600000;
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return;
+    const params = new URLSearchParams({
+      start: new Date(startMs).toISOString(),
+      end: new Date(endMs).toISOString(),
+    });
+    setTrafficLoading((prev) => ({ ...prev, [ev.id]: true }));
+    setTrafficErrors((prev) => ({ ...prev, [ev.id]: null }));
+    try {
+      const res = await fetch(`/api/events/traffic-split?${params.toString()}`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(json.error || "Failed to load API traffic split");
+      setTrafficByEvent((prev) => ({ ...prev, [ev.id]: json.split as EventTrafficSplit }));
+    } catch (err) {
+      setTrafficErrors((prev) => ({ ...prev, [ev.id]: err instanceof Error ? err.message : String(err) }));
+    } finally {
+      setTrafficLoading((prev) => ({ ...prev, [ev.id]: false }));
+    }
+  }
+
   async function openEventDetails(ev: PlannedEvent, pre = ev.preBufferHours ?? 2, post = ev.postBufferHours ?? 1) {
     setExpandedEventId(ev.id);
     setBufferDrafts((prev) => ({ ...prev, [ev.id]: { pre, post } }));
+    void loadTrafficSplit(ev, pre, post);
     if (!analysisMap[ev.id] || !analysisMap[ev.id].servicesBreakdown?.length) {
       await runAnalysis(ev, pre, post);
     }
@@ -943,6 +971,7 @@ export default function PlannedEventsPage() {
   }
 
   async function recalculateEvent(ev: PlannedEvent) {
+    void loadTrafficSplit(ev, ev.preBufferHours ?? 2, ev.postBufferHours ?? 1);
     await runAnalysis(ev, ev.preBufferHours ?? 2, ev.postBufferHours ?? 1);
     await loadInsights(ev, ev.preBufferHours ?? 2, ev.postBufferHours ?? 1);
     toast.success("Event cost recalculated");
@@ -1159,6 +1188,7 @@ export default function PlannedEventsPage() {
       if (!json.ok && json.error) throw new Error(json.error);
       toast.success("Event window updated", { description: `+${draft.pre}h pre / +${draft.post}h post for this event.` });
       setEvents((prev) => prev.map((e) => (e.id === ev.id ? { ...e, preBufferHours: draft.pre, postBufferHours: draft.post } : e)));
+      void loadTrafficSplit(ev, draft.pre, draft.post);
       await runAnalysis(ev, draft.pre, draft.post);
     } catch (e: unknown) {
       toast.error("Failed to save window", { description: e instanceof Error ? e.message : "Unknown error" });
@@ -2161,6 +2191,13 @@ export default function PlannedEventsPage() {
                                   </div>
                                 ) : null}
 
+                                <TrafficSplitPanel
+                                  split={trafficByEvent[ev.id] ?? null}
+                                  loading={!!trafficLoading[ev.id]}
+                                  error={trafficErrors[ev.id] ?? null}
+                                  highlightCustomer={ev.customer}
+                                />
+
                                 {analyzingId === ev.id ? (
                                   <LoadingChart height={120} label="Loading mapped customer spend & assets for this window..." />
                                 ) : ev.customer === "Unmapped" ? (
@@ -2340,6 +2377,12 @@ export default function PlannedEventsPage() {
                           onRecalculate={() => void recalculateEvent(ev)}
                           onCopyDebrief={() => void copyDebrief(ev)}
                           onDownloadDebrief={() => downloadDebrief(ev)}
+                        />
+                        <TrafficSplitPanel
+                          split={trafficByEvent[ev.id] ?? null}
+                          loading={!!trafficLoading[ev.id]}
+                          error={trafficErrors[ev.id] ?? null}
+                          highlightCustomer={ev.customer}
                         />
                       </div>
                     )}
