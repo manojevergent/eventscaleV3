@@ -2086,44 +2086,9 @@ export default function PlannedEventsPage() {
                                       </div>
                                     ) : null}
 
-                                    <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3">
-                                      {(an?.servicesBreakdown || []).map((sb, i) => (
-                                        <div key={i} className="rounded-lg border bg-background p-3 space-y-2 shadow-sm">
-                                          <div className="flex items-center justify-between">
-                                            <span className="text-xs font-semibold flex items-center gap-1.5 truncate">
-                                              {resolveAwsService(sb.service) ? (
-                                                <AwsServiceIcon service={sb.service} size={17} />
-                                              ) : (
-                                                <Layers className="h-3.5 w-3.5 text-primary shrink-0" />
-                                              )}
-                                              <span className="truncate">{sb.service}</span>
-                                            </span>
-                                            <Badge variant="outline" className="text-[10px] font-mono shrink-0">
-                                              {sb.sharePct}%
-                                            </Badge>
-                                          </div>
-                                          <div className="flex items-baseline justify-between">
-                                            <p className="text-lg font-mono font-bold text-foreground">{fmtCurrency(sb.costUsd)}</p>
-                                            {sb.assetCount ? (
-                                              <span className="text-[11px] text-muted-foreground font-mono">
-                                                {sb.assetCount} asset{sb.assetCount > 1 ? "s" : ""}
-                                              </span>
-                                            ) : null}
-                                          </div>
-                                          {sb.hourlyUsd != null ? (
-                                            <p className="text-[10px] font-mono text-muted-foreground">
-                                              {fmtHourly(sb.hourlyUsd)}/hr · {fmtCurrency(sb.monthlyUsd ?? 0)}/mo
-                                              {an?.windowHours ? ` · over ${an.windowHours}h` : ""}
-                                            </p>
-                                          ) : null}
-                                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                                            <div className="h-full bg-primary rounded-full transition-all" style={{ width: `${sb.sharePct}%` }} />
-                                          </div>
-                                        </div>
-                                      ))}
-                                    </div>
+                                                                        <ServicesBreakdownTable analysis={an} />
 
-                                    {an?.mappedAssets && an.mappedAssets.length > 0 ? (
+{an?.mappedAssets && an.mappedAssets.length > 0 ? (
                                       <div className="rounded-lg border bg-muted/20 p-3 space-y-2">
                                         <div className="flex items-center justify-between text-xs">
                                           <span className="font-semibold text-foreground flex items-center gap-1.5">
@@ -2675,6 +2640,64 @@ export default function PlannedEventsPage() {
           </div>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+function ServicesBreakdownTable({ analysis }: { analysis?: EventCostAnalysis }) {
+  const rows = analysis?.servicesBreakdown || [];
+  if (!rows.length) return null;
+  const hasAssets = rows.some((r) => r.assetCount != null);
+  const hasHourly = rows.some((r) => r.hourlyUsd != null);
+  const hasMonthly = rows.some((r) => r.monthlyUsd != null);
+
+  return (
+    <div className="overflow-x-auto rounded-lg border bg-background">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b bg-muted/30 text-left text-[11px] uppercase tracking-wide text-muted-foreground">
+            <th className="px-3 py-2 font-medium">Service</th>
+            <th className="px-3 py-2 text-right font-medium">Cost</th>
+            <th className="px-3 py-2 text-right font-medium">Share</th>
+            {hasAssets ? <th className="px-3 py-2 text-right font-medium">Assets</th> : null}
+            {hasHourly ? <th className="px-3 py-2 text-right font-medium">Hourly</th> : null}
+            {hasMonthly ? <th className="px-3 py-2 text-right font-medium">Monthly</th> : null}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((sb, i) => (
+            <tr key={sb.service + i} className="border-b last:border-0 hover:bg-muted/30">
+              <td className="px-3 py-2">
+                <span className="flex min-w-0 items-center gap-2 font-medium">
+                  {resolveAwsService(sb.service) ? (
+                    <AwsServiceIcon service={sb.service} size={17} />
+                  ) : (
+                    <Layers className="h-3.5 w-3.5 shrink-0 text-primary" />
+                  )}
+                  <span className="truncate">{sb.service}</span>
+                </span>
+              </td>
+              <td className="px-3 py-2 text-right font-mono font-semibold">{fmtCurrency(sb.costUsd)}</td>
+              <td className="px-3 py-2 text-right font-mono">{sb.sharePct}%</td>
+              {hasAssets ? (
+                <td className="px-3 py-2 text-right font-mono text-muted-foreground">
+                  {sb.assetCount != null ? sb.assetCount : "—"}
+                </td>
+              ) : null}
+              {hasHourly ? (
+                <td className="px-3 py-2 text-right font-mono text-muted-foreground">
+                  {sb.hourlyUsd != null ? fmtHourly(sb.hourlyUsd) + "/hr" : "—"}
+                </td>
+              ) : null}
+              {hasMonthly ? (
+                <td className="px-3 py-2 text-right font-mono text-muted-foreground">
+                  {sb.monthlyUsd != null ? fmtCurrency(sb.monthlyUsd) + "/mo" : "—"}
+                </td>
+              ) : null}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
