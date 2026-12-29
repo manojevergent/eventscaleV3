@@ -2,7 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
-import { AlertTriangle, CheckCircle2, ClipboardCopy, Download, RefreshCw, Sparkles, Target, TrendingUp, Wallet, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, ClipboardCopy, Download, RefreshCw, Sparkles, Target, TrendingUp, Wallet, XCircle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -94,6 +94,7 @@ export interface EventInsightData {
 }
 
 export function PlannedEventInsightsPanel({
+  eventId,
   insight,
   loading,
   baselineDraft,
@@ -106,6 +107,7 @@ export function PlannedEventInsightsPanel({
   onCopyDebrief,
   onDownloadDebrief,
 }: {
+  eventId?: string;
   insight: EventInsightData | null;
   loading: boolean;
   baselineDraft: string;
@@ -119,42 +121,69 @@ export function PlannedEventInsightsPanel({
   onDownloadDebrief: () => void;
 }) {
   const [note, setNote] = React.useState("");
+  const [open, setOpen] = React.useState(false);
 
-  if (loading && !insight) {
+  React.useEffect(() => {
+    setOpen(false);
+  }, [eventId]);
+
+  if (!loading && !insight) return null;
+
+  const header = (
+    <button
+      type="button"
+      onClick={() => setOpen((value) => !value)}
+      aria-expanded={open}
+      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold transition-colors hover:bg-muted/40"
+    >
+      <span className="inline-flex items-center gap-1.5">
+        {open ? <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" /> : <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />}
+        <Sparkles className="h-3.5 w-3.5 text-violet-500" /> Event Intelligence
+        {loading && !insight ? <span className="text-[10px] font-normal text-muted-foreground animate-pulse">loading…</span> : null}
+      </span>
+      <span className="text-[10px] font-normal text-muted-foreground">
+        {open ? "Click to collapse" : "Click to expand · forecast, guardrails, approval & debrief"}
+      </span>
+    </button>
+  );
+
+  if (!insight) {
     return (
-      <div className="rounded-lg border bg-background p-3 text-xs text-muted-foreground animate-pulse">
-        Loading forecast, guardrails, approval and debrief…
+      <div className="rounded-lg border bg-background">
+        {header}
+        {open ? (
+          <div className="border-t px-3 py-2 text-xs text-muted-foreground animate-pulse">
+            Loading forecast, guardrails, approval and debrief…
+          </div>
+        ) : null}
       </div>
     );
   }
-  if (!insight) return null;
 
   const { forecast, budget, capacity, coverage, warnings, approval, chargeback, commitments, idleWaste } = insight;
   const approvalStatus = approval?.status || "none";
 
   return (
-    <div className="space-y-3 rounded-lg border bg-background p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
-        <div className="flex items-center gap-1.5 text-xs font-semibold">
-          <Sparkles className="h-3.5 w-3.5 text-violet-500" /> Event Intelligence
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button variant="outline" size="sm" className="h-7 gap-1 px-2 text-[11px]" onClick={onRecalculate}>
-            <RefreshCw className="h-3 w-3" /> Recalculate
-          </Button>
-          <Link href="/dashboard/event-cost" className="rounded border border-input px-2 py-1 text-[11px] hover:bg-muted">
-            Cost Explorer / drilldown →
-          </Link>
-          <Link href="/dashboard/assets-mapping" className="rounded border border-input px-2 py-1 text-[11px] hover:bg-muted">
-            Assets mapping →
-          </Link>
-          <Link href="/dashboard/alerts" className="rounded border border-input px-2 py-1 text-[11px] hover:bg-muted">
-            Event cost alerts →
-          </Link>
-        </div>
-      </div>
+    <div className="rounded-lg border bg-background">
+      {header}
+      {open ? (
+        <div className="space-y-3 border-t p-3">
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            <Button variant="outline" size="sm" className="h-7 gap-1 px-2 text-[11px]" onClick={onRecalculate}>
+              <RefreshCw className="h-3 w-3" /> Recalculate
+            </Button>
+            <Link href="/dashboard/event-cost" className="rounded border border-input px-2 py-1 text-[11px] hover:bg-muted">
+              Cost Explorer / drilldown →
+            </Link>
+            <Link href="/dashboard/assets-mapping" className="rounded border border-input px-2 py-1 text-[11px] hover:bg-muted">
+              Assets mapping →
+            </Link>
+            <Link href="/dashboard/alerts" className="rounded border border-input px-2 py-1 text-[11px] hover:bg-muted">
+              Event cost alerts →
+            </Link>
+          </div>
 
-      <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-md border bg-card p-2">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
             <TrendingUp className="h-3.5 w-3.5 text-primary" /> Cost forecast
@@ -331,6 +360,8 @@ export function PlannedEventInsightsPanel({
         </ul>
         <p className="mt-1 text-[10px] font-medium text-foreground">Recommendation: {insight.debrief.recommendation}</p>
       </div>
+        </div>
+      ) : null}
     </div>
   );
 }

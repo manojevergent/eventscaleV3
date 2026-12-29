@@ -2283,6 +2283,7 @@ export default function PlannedEventsPage() {
                                 )}
 
                                 <PlannedEventInsightsPanel
+                                  eventId={ev.id}
                                   insight={insightsMap[ev.id] ?? null}
                                   loading={insightsLoadingId === ev.id}
                                   baselineDraft={baselineDrafts[ev.id] ?? ""}
@@ -2372,6 +2373,7 @@ export default function PlannedEventsPage() {
                           </div>
                         </div>
                         <PlannedEventInsightsPanel
+                          eventId={ev.id}
                           insight={insightsMap[ev.id] ?? null}
                           loading={insightsLoadingId === ev.id}
                           baselineDraft={baselineDrafts[ev.id] ?? ""}
