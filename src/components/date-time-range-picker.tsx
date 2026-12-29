@@ -135,7 +135,7 @@ export function DateTimeRangePicker({
   className,
 }: DateTimeRangePickerProps) {
   const [open, setOpen] = useState(false);
-  const [view, setView] = useState<"presets" | "custom">("custom");
+  const [view, setView] = useState<"presets" | "custom">("presets");
   const [tz, setTz] = useState<TzMode>("local");
   const [label, setLabel] = useState(defaultLabel);
   const [draftFrom, setDraftFrom] = useState<Date>(() => from ?? new Date(Date.now() - 180 * 86400000));
@@ -189,7 +189,7 @@ export function DateTimeRangePicker({
     const p = parts(initFrom, tz);
     setViewMonth({ y: p.y, mo: p.mo });
     setActiveField("from");
-    setView("custom");
+    setView("presets");
     setOpen(true);
   }
 
