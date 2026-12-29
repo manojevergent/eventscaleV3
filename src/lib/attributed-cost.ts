@@ -243,6 +243,100 @@ export async function attributedHourlyCost(q: HourlyCostQuery): Promise<Attribut
   return out;
 }
 
+export interface CustomerHourCostRow {
+  hour: string;
+  customer: string;
+  cost: number;
+}
+
+/**
+ * Customer-attributed hourly spend for a range, aggregated inside ClickHouse
+ * (mapped to asset-inventory service names before grouping) so wide ranges
+ * don't materialise one row per service/region/customer in Node.
+ */
+export async function attributedCustomerHourlyCosts(q: HourlyCostQuery): Promise<CustomerHourCostRow[]> {
+  const from = chTime(q.fromMs);
+  const to = chTime(q.toMs);
+
+  const weights = await loadWeights();
+  let services: Array<{ service: string }> = [];
+  try {
+    services = await chSelect<{ service: string }>(
+      `SELECT DISTINCT service
+       FROM eventscale.resource_cost
+       WHERE timestamp >= {from:String} AND timestamp < {to:String}`,
+      { from, to }
+    );
+  } catch (err) {
+    console.error("[attributed-cost] service list failed:", err);
+    return [];
+  }
+
+  const fromNames: string[] = [];
+  const toNames: string[] = [];
+  for (const row of services) {
+    const raw = String(row.service || "");
+    if (!raw) continue;
+    const api = toApiService(raw);
+    if (!weights.byService.has(api)) continue;
+    fromNames.push(raw);
+    toNames.push(api);
+  }
+  if (!fromNames.length) return [];
+
+  const rows = await chSelect<{ hour: string; api_service: string; region: string; cost: string }>(
+    `SELECT toStartOfHour(timestamp) AS hour,
+            transform(service, {fromNames:Array(String)}, {toNames:Array(String)}, service) AS api_service,
+            region,
+            sum(cost_usd) AS cost
+     FROM eventscale.resource_cost
+     WHERE timestamp >= {from:String} AND timestamp < {to:String}
+       AND service IN {fromNames:Array(String)}
+     GROUP BY hour, api_service, region`,
+    { from, to, fromNames, toNames }
+  );
+
+  const wanted = (q.customer || "").trim().toLowerCase();
+  const byCustomer = new Map<string, Map<string, number>>();
+  const sharesCache = new Map<string, Map<string, number> | null>();
+
+  const add = (customer: string, hour: string, cost: number) => {
+    if (wanted && customer !== wanted) return;
+    let hours = byCustomer.get(customer);
+    if (!hours) {
+      hours = new Map();
+      byCustomer.set(customer, hours);
+    }
+    hours.set(hour, (hours.get(hour) || 0) + cost);
+  };
+
+  for (const row of rows) {
+    const cost = Number(row.cost) || 0;
+    if (cost === 0) continue;
+    const apiService = String(row.api_service || "");
+    const region = String(row.region || "");
+    const cacheKey = `${apiService}|${region}`;
+    let shares = sharesCache.get(cacheKey);
+    if (shares === undefined) {
+      shares = lookupShare(weights.byServiceRegion, weights.byService, apiService, region);
+      sharesCache.set(cacheKey, shares);
+    }
+    if (!shares) {
+      add(UNMAPPED.toLowerCase(), row.hour, cost);
+      continue;
+    }
+    for (const [customer, frac] of shares) add(customer, row.hour, cost * frac);
+  }
+
+  const out: CustomerHourCostRow[] = [];
+  for (const [customer, hours] of byCustomer) {
+    for (const [hour, cost] of hours) {
+      if (cost > 0) out.push({ hour, customer, cost });
+    }
+  }
+  return out;
+}
+
 /** Fold an attributed series by one of its dimensions, largest share first. */
 export function aggregateAttributed(
   rows: AttributedHourRow[],

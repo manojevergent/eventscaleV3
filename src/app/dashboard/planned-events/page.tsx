@@ -20,8 +20,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { LoadingChart } from "@/components/charts";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { fmtCurrency, fmtDateTime, fmtHourly } from "@/lib/format";
+import { fmtCurrency, fmtDate, fmtDateTime, fmtHourly } from "@/lib/format";
 import { useSelectedAccount } from "@/lib/use-account";
+import type { NonEventCostResult } from "@/lib/non-event-cost";
 import type { EventTrafficSplit } from "@/lib/traffic-split";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -195,6 +196,10 @@ export default function PlannedEventsPage() {
   const [trafficByEvent, setTrafficByEvent] = useState<Record<string, EventTrafficSplit | null>>({});
   const [trafficLoading, setTrafficLoading] = useState<Record<string, boolean>>({});
   const [trafficErrors, setTrafficErrors] = useState<Record<string, string | null>>({});
+  const [nonEventCost, setNonEventCost] = useState<NonEventCostResult | null>(null);
+  const [nonEventLoading, setNonEventLoading] = useState(false);
+  const [nonEventError, setNonEventError] = useState<string | null>(null);
+  const [eventsTick, setEventsTick] = useState(0);
   const [batchComputing, setBatchComputing] = useState(false);
   // Per-event buffers being edited (staged until Apply; persisted via PATCH).
   const [bufferDrafts, setBufferDrafts] = useState<Record<string, { pre: number; post: number }>>({});
@@ -367,6 +372,7 @@ export default function PlannedEventsPage() {
       if (json.costs) setAnalysisMap(json.costs);
       if (json.status) setSyncStatus(json.status);
       if (json.warnings) setWarningsMap(json.warnings);
+      setEventsTick((v) => v + 1);
     } catch {
       setEvents([]);
     } finally {
@@ -559,6 +565,38 @@ export default function PlannedEventsPage() {
     loadEvents(rangeFrom, rangeTo);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rangeFrom, rangeTo]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const now = new Date();
+    const to = rangeTo ?? now;
+    const from = rangeFrom ?? new Date(to.getTime() - 180 * 86400000);
+    if (to.getTime() <= from.getTime()) return;
+    setNonEventLoading(true);
+    setNonEventError(null);
+    const params = new URLSearchParams({ from: from.toISOString(), to: to.toISOString() });
+    fetch(`/api/calendar/non-event-cost?${params.toString()}`)
+      .then(async (res) => {
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.ok) throw new Error(json.error || "Failed to load non-event cost");
+        return json as NonEventCostResult;
+      })
+      .then((data) => {
+        if (!cancelled) setNonEventCost(data);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setNonEventError(err instanceof Error ? err.message : String(err));
+          setNonEventCost(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setNonEventLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [rangeFrom, rangeTo, eventsTick]);
 
   useEffect(() => {
     try { localStorage.setItem("eventscale.planned.columns", JSON.stringify(visibleColumns)); } catch { /* ignore */ }
@@ -759,6 +797,15 @@ export default function PlannedEventsPage() {
   const calendarCostMap = useMemo(
     () => Object.fromEntries(Object.entries(analysisMap).map(([id, a]) => [id, { totalCostUsd: eventFilterCost(a) }])),
     [analysisMap]
+  );
+  const nonEventRows = useMemo(() => {
+    const list = nonEventCost?.customers || [];
+    if (selectedCustomer === "all") return list;
+    return list.filter((c) => c.customer.toLowerCase() === selectedCustomer.toLowerCase());
+  }, [nonEventCost, selectedCustomer]);
+  const nonEventIncrementalTotal = useMemo(
+    () => nonEventRows.reduce((sum, c) => sum + c.nonEventIncrementalCostUsd, 0),
+    [nonEventRows]
   );
 
   // Batch-compute costs for all visible past events (one query per customer group, not per event).
@@ -1672,6 +1719,71 @@ export default function PlannedEventsPage() {
           </span>
         </div>
       </div>
+
+      {/* Non-event incremental cost by customer */}
+      <Card>
+        <CardHeader className="pb-2 pt-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <Info className="h-4 w-4 text-primary" /> Customer non-event incremental cost
+              </CardTitle>
+              <CardDescription className="text-[11px]">
+                Hourly customer spend above the 14-day median baseline on hours outside mapped event windows
+                (pre/post buffers included).
+                {nonEventCost ? ` · ${fmtDate(nonEventCost.periodStart)} – ${fmtDate(nonEventCost.periodEnd)}` : ""}
+              </CardDescription>
+            </div>
+            {nonEventCost ? (
+              <Badge variant="outline" className="font-mono text-[10px]">
+                Non-event incremental {fmtCurrency(nonEventIncrementalTotal)}
+              </Badge>
+            ) : null}
+          </div>
+        </CardHeader>
+        <CardContent className="p-0">
+          {nonEventLoading ? (
+            <div className="px-3 pb-3">
+              <LoadingChart height={80} label="Computing non-event incremental cost…" />
+            </div>
+          ) : nonEventError ? (
+            <p className="px-4 pb-3 text-xs text-amber-600">Unable to compute non-event cost: {nonEventError}</p>
+          ) : nonEventRows.length === 0 ? (
+            <p className="px-4 pb-3 text-xs text-muted-foreground">
+              No customer-attributed cost data for this period.
+            </p>
+          ) : (
+            <div className="max-h-60 overflow-auto">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-card">
+                  <tr className="border-b text-left text-[10px] uppercase tracking-wide text-muted-foreground">
+                    <th className="px-4 py-1.5 font-medium">Customer</th>
+                    <th className="px-4 py-1.5 text-right font-medium">Non-event days</th>
+                    <th className="px-4 py-1.5 text-right font-medium">Non-event hours</th>
+                    <th className="px-4 py-1.5 text-right font-medium">Non-event spend</th>
+                    <th className="px-4 py-1.5 text-right font-medium">Baseline / hr</th>
+                    <th className="px-4 py-1.5 text-right font-medium">Incremental cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {nonEventRows.map((c) => (
+                    <tr key={c.customer} className="border-b last:border-0 hover:bg-muted/30">
+                      <td className="px-4 py-1.5 font-medium">{c.customer}</td>
+                      <td className="px-4 py-1.5 text-right font-mono text-muted-foreground">{c.nonEventDays}</td>
+                      <td className="px-4 py-1.5 text-right font-mono text-muted-foreground">{c.nonEventHours}</td>
+                      <td className="px-4 py-1.5 text-right font-mono">{fmtCurrency(c.nonEventCostUsd)}</td>
+                      <td className="px-4 py-1.5 text-right font-mono text-muted-foreground">{fmtHourly(c.baselineHourlyUsd)}</td>
+                      <td className="px-4 py-1.5 text-right font-mono font-semibold text-amber-600">
+                        {fmtCurrency(c.nonEventIncrementalCostUsd)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       {/* Group Mapper — bulk-assign event name patterns to customers */}
       {eventGroups.length > 0 && (
