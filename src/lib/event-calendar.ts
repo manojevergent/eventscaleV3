@@ -17,6 +17,10 @@ export interface EventCostAnalysis {
   incrementalCostUsd: number;
   /** Cost the window would have cost at the baseline run rate. */
   baselineCostUsd: number;
+  /** Actual spend covered by baseline: Σ min(actual hourly cost, baseline). */
+  baselineCoveredCostUsd: number;
+  /** Potential baseline (hourly baseline × window hours) not used because actual spend was lower. */
+  unusedBaselineUsd: number;
   /** Normal running capacity for this account, $/hr, from the ledger lookback. */
   hourlyBaselineUsd: number;
   /** True when the baseline was manually set rather than auto-calculated. */
@@ -80,6 +84,10 @@ interface WindowCost {
   /** Cost above baseline, summed per hour. */
   incrementalCostUsd: number;
   baselineCostUsd: number;
+  /** Actual spend covered by baseline: Σ min(actual hourly cost, baseline). */
+  baselineCoveredCostUsd: number;
+  /** Potential baseline not used because actual spend was lower. */
+  unusedBaselineUsd: number;
   hourlyBaselineUsd: number;
   hourlyScaledUsd: number;
   hourlyMeanUsd: number;
@@ -101,6 +109,8 @@ export async function measureWindow(startMs: number, endMs: number, region?: str
     totalCostUsd: 0,
     incrementalCostUsd: 0,
     baselineCostUsd: 0,
+    baselineCoveredCostUsd: 0,
+    unusedBaselineUsd: 0,
     hourlyBaselineUsd: 0,
     hourlyScaledUsd: 0,
     hourlyMeanUsd: 0,
@@ -165,22 +175,27 @@ export async function measureWindow(startMs: number, endMs: number, region?: str
   const hourlyBaselineUsd = manualBaselineHourlyUsd ?? (baselineHours.length ? median(baselineHours) : 0);
 
   let incrementalCostUsd = 0;
+  let baselineCoveredCostUsd = 0;
   let peak = 0;
   let totalCostUsd = 0;
   for (const cost of hourly.values()) {
     totalCostUsd += cost;
     if (cost > peak) peak = cost;
-    // Only the spend above the normal running rate is attributable to the event.
+    // Split each hour: actual = baseline-covered + above-baseline increment.
+    baselineCoveredCostUsd += Math.min(cost, hourlyBaselineUsd);
     if (cost > hourlyBaselineUsd) incrementalCostUsd += cost - hourlyBaselineUsd;
   }
 
   const hoursObserved = hourly.size;
   const windowHours = Math.max(1, (endMs - startMs) / 3600000);
+  const baselineCostUsd = hourlyBaselineUsd * windowHours;
 
   return {
     totalCostUsd,
     incrementalCostUsd,
-    baselineCostUsd: hourlyBaselineUsd * windowHours,
+    baselineCostUsd,
+    baselineCoveredCostUsd,
+    unusedBaselineUsd: Math.max(0, baselineCostUsd - baselineCoveredCostUsd),
     hourlyBaselineUsd,
     hourlyScaledUsd: peak,
     hourlyMeanUsd: totalCostUsd / windowHours,
@@ -293,6 +308,8 @@ export async function analyzePlannedEvent(
     totalCostUsd: 0,
     incrementalCostUsd: 0,
     baselineCostUsd: 0,
+    baselineCoveredCostUsd: 0,
+    unusedBaselineUsd: 0,
     hourlyBaselineUsd: 0,
     hourlyScaledUsd: 0,
     hourlyMeanUsd: 0,
@@ -405,6 +422,8 @@ export async function analyzePlannedEvent(
       totalCostUsd: windowCost,
       incrementalCostUsd: 0,
       baselineCostUsd: windowCost,
+      baselineCoveredCostUsd: windowCost,
+      unusedBaselineUsd: 0,
       hourlyBaselineUsd: Math.round(hourlyRate * 10000) / 10000,
       hourlyScaledUsd: Math.round(hourlyRate * 10000) / 10000,
       hourlyMeanUsd: Math.round(hourlyRate * 10000) / 10000,
@@ -487,6 +506,8 @@ export async function analyzePlannedEvent(
     totalCostUsd: round2(measured.totalCostUsd),
     incrementalCostUsd: round2(measured.incrementalCostUsd),
     baselineCostUsd: round2(measured.baselineCostUsd),
+    baselineCoveredCostUsd: round2(measured.baselineCoveredCostUsd),
+    unusedBaselineUsd: round2(measured.unusedBaselineUsd),
     hourlyBaselineUsd: Math.round(measured.hourlyBaselineUsd * 10000) / 10000,
     hourlyScaledUsd: Math.round(measured.hourlyScaledUsd * 10000) / 10000,
     hourlyIncrementalUsd: Math.round(Math.max(0, measured.hourlyScaledUsd - measured.hourlyBaselineUsd) * 10000) / 10000,
@@ -636,6 +657,7 @@ export async function analyzePlannedEvents(events: PlannedEvent[]): Promise<Reco
 
           let totalCostUsd = 0;
           let incrementalCostUsd = 0;
+          let baselineCoveredCostUsd = 0;
           let hourlyScaledUsd = 0;
           let hoursObserved = 0;
           for (let i = loIdx; i < hiIdx; i++) {
@@ -643,14 +665,18 @@ export async function analyzePlannedEvents(events: PlannedEvent[]): Promise<Reco
             hoursObserved++;
             totalCostUsd += cost;
             if (cost > hourlyScaledUsd) hourlyScaledUsd = cost;
+            baselineCoveredCostUsd += Math.min(cost, hourlyBaselineUsd);
             if (cost > hourlyBaselineUsd) incrementalCostUsd += cost - hourlyBaselineUsd;
           }
 
           const windowHours = Math.max(1, (w.endMs - w.startMs) / 3600000);
+          const baselineCostUsd = hourlyBaselineUsd * windowHours;
           measuredByEvent.set(w.ev.id, {
             totalCostUsd,
             incrementalCostUsd,
-            baselineCostUsd: hourlyBaselineUsd * windowHours,
+            baselineCostUsd,
+            baselineCoveredCostUsd,
+            unusedBaselineUsd: Math.max(0, baselineCostUsd - baselineCoveredCostUsd),
             hourlyBaselineUsd,
             hourlyScaledUsd,
             hourlyMeanUsd: totalCostUsd / windowHours,
@@ -677,6 +703,8 @@ export async function analyzePlannedEvents(events: PlannedEvent[]): Promise<Reco
     let totalCostUsd = round2(measured?.totalCostUsd ?? 0);
     let incrementalCostUsd = round2(measured?.incrementalCostUsd ?? 0);
     let baselineCostUsd = round2(measured?.baselineCostUsd ?? 0);
+    let baselineCoveredCostUsd = round2(measured?.baselineCoveredCostUsd ?? 0);
+    let unusedBaselineUsd = round2(measured?.unusedBaselineUsd ?? 0);
     let hourlyBaselineUsd = round4(measured?.hourlyBaselineUsd ?? 0);
     if (costSource === "no-ledger" && w.completed && w.mapped && fleet.monthly > 0) {
       const mh = hoursInMonth(w.startMs);
@@ -686,6 +714,8 @@ export async function analyzePlannedEvents(events: PlannedEvent[]): Promise<Reco
       // No traffic proxy — incremental is 0 (unknown without billing data).
       hourlyBaselineUsd = round4(hourlyRate);
       baselineCostUsd = round2(hourlyRate * wh);
+      baselineCoveredCostUsd = baselineCostUsd;
+      unusedBaselineUsd = 0;
       incrementalCostUsd = 0;
       totalCostUsd = baselineCostUsd;
       costSource = "fleet-estimated";
@@ -702,6 +732,8 @@ export async function analyzePlannedEvents(events: PlannedEvent[]): Promise<Reco
       totalCostUsd,
       incrementalCostUsd,
       baselineCostUsd,
+      baselineCoveredCostUsd,
+      unusedBaselineUsd,
       hourlyBaselineUsd,
       hourlyScaledUsd: round4(measured?.hourlyScaledUsd ?? 0),
       hourlyIncrementalUsd: round4(

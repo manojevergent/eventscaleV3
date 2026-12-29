@@ -802,6 +802,8 @@ export async function getEventInsights(eventId: string, preOverride?: number, po
   const incremental = analysis.incrementalCostUsd ?? 0;
   const windowTotal = analysis.totalCostUsd ?? 0;
   const baselineWindow = analysis.baselineCostUsd ?? 0;
+  const baselineCovered = analysis.baselineCoveredCostUsd ?? Math.max(0, windowTotal - incremental);
+  const unusedBaseline = analysis.unusedBaselineUsd ?? Math.max(0, baselineWindow - baselineCovered);
   const { chargeback, commitments } = await buildChargebackAndCommitments(incremental || forecast.estimatedIncrementalCost);
 
   const coverage = {
@@ -820,14 +822,12 @@ export async function getEventInsights(eventId: string, preOverride?: number, po
       `Billing data unavailable — estimated from fleet run rate $${((analysis.hourlyBaselineUsd ?? 0) * 24).toFixed(2)}/day × ${(analysis.windowHours ?? 0).toFixed(1)}h.`
     );
   } else if (incremental > 0) {
-    const belowBaseline = Math.max(0, baselineWindow + incremental - windowTotal);
-    const net = windowTotal - baselineWindow;
     explanation.push(
-      `Window total $${windowTotal.toFixed(2)}; baseline for window $${baselineWindow.toFixed(2)}; above-baseline incremental $${incremental.toFixed(2)}${belowBaseline > 0.01 ? ` − $${belowBaseline.toFixed(2)} below baseline` : ""} (net vs baseline ${net >= 0 ? "+" : "−"}$${Math.abs(net).toFixed(2)}).`
+      `Window total $${windowTotal.toFixed(2)} = $${baselineCovered.toFixed(2)} baseline-covered + $${incremental.toFixed(2)} above-baseline incremental${unusedBaseline > 0.01 ? `; $${unusedBaseline.toFixed(2)} of the $${baselineWindow.toFixed(2)} potential baseline was unused` : ""}.`
     );
   } else {
     explanation.push(
-      `Window total $${windowTotal.toFixed(2)} stayed at/below the normal running rate of $${(analysis.hourlyBaselineUsd ?? 0).toFixed(2)}/hr (baseline for window $${baselineWindow.toFixed(2)}).`
+      `Window total $${windowTotal.toFixed(2)} stayed at/below the normal running rate of $${(analysis.hourlyBaselineUsd ?? 0).toFixed(2)}/hr (baseline-covered $${baselineCovered.toFixed(2)}; potential baseline $${baselineWindow.toFixed(2)}${unusedBaseline > 0.01 ? `, $${unusedBaseline.toFixed(2)} unused` : ""}); no above-baseline increment.`
     );
   }
   const topService = analysis.servicesBreakdown?.[0];

@@ -60,6 +60,8 @@ interface EventCostAnalysis {
   totalCostUsd: number;
   incrementalCostUsd?: number;
   baselineCostUsd?: number;
+  baselineCoveredCostUsd?: number;
+  unusedBaselineUsd?: number;
   hourlyBaselineUsd?: number;
   baselineIsManual?: boolean;
   hourlyScaledUsd?: number;
@@ -786,7 +788,7 @@ export default function PlannedEventsPage() {
             return {
               eventId: id, customer: ev?.customer ?? "", eventSummary: ev?.summary ?? "", windowStart: "", windowEnd: "",
               preBufferHours: ev?.preBufferHours ?? 2, postBufferHours: ev?.postBufferHours ?? 1,
-              totalCostUsd: 0, incrementalCostUsd: 0, baselineCostUsd: 0, hourlyBaselineUsd: 0,
+              totalCostUsd: 0, incrementalCostUsd: 0, baselineCostUsd: 0, baselineCoveredCostUsd: 0, unusedBaselineUsd: 0, hourlyBaselineUsd: 0,
               hourlyScaledUsd: 0, hourlyIncrementalUsd: 0, hourlyMeanUsd: 0,
               baselineInstances: 0, scaledInstances: 0, incrementalInstances: 0, ratePerInstanceUsd: 0,
               mapped: !!ev?.customer && ev.customer !== "Unmapped", mappedAssetsCount: 0, monthlyFleetSpend: 0,
@@ -1245,6 +1247,24 @@ export default function PlannedEventsPage() {
     return an.dailyAvgUsd ?? null;
   }
 
+  // Actual spend covered by baseline: Σ min(actual hourly cost, baseline/hr).
+  // Derivable as window total − incremental when older cached analyses lack the field.
+  function eventBaselineCovered(an: EventCostAnalysis | undefined): number | null {
+    if (!an) return null;
+    if (an.baselineCoveredCostUsd != null) return an.baselineCoveredCostUsd;
+    if (an.costSource !== "ledger-measured") return an.costSource === "fleet-estimated" ? an.totalCostUsd ?? null : null;
+    if (an.totalCostUsd != null && an.incrementalCostUsd != null) {
+      return Math.max(0, an.totalCostUsd - an.incrementalCostUsd);
+    }
+    return null;
+  }
+
+  function eventUnusedBaseline(an: EventCostAnalysis | undefined): number {
+    if (!an) return 0;
+    if (an.unusedBaselineUsd != null) return an.unusedBaselineUsd;
+    return Math.max(0, (an.baselineCostUsd ?? 0) - (eventBaselineCovered(an) ?? 0));
+  }
+
   function exportFilteredCsv() {
     if (!filteredEvents.length) return;
     const csvCell = (value: unknown) => {
@@ -1254,7 +1274,8 @@ export default function PlannedEventsPage() {
     const headers = [
       "Customer", "Event", "Start (UTC)", "End (UTC)", "Status", "Region",
       "Expected Traffic", "Peak Traffic", "Incremental Cost USD", "Window Total USD",
-      "Event Daily Cost USD", "Baseline Cost USD", "Hourly Baseline USD", "Hourly Scaled USD",
+      "Event Daily Cost USD", "Baseline-Covered Cost USD", "Unused Baseline Capacity USD",
+      "Potential Baseline Cost USD", "Hourly Baseline USD", "Hourly Scaled USD",
       "Baseline Instances", "Scaled Instances", "Mapped Assets", "Monthly Fleet USD", "Cost Source",
     ];
     const rows = filteredEvents.map((e) => {
@@ -1262,6 +1283,7 @@ export default function PlannedEventsPage() {
       const cost = an ? eventFilterCost(an) : e.windowCostUsd;
       const peak = an?.trafficStats ? an.trafficStats.maxPeak : Math.round(e.expectedTraffic * 1.1);
       const dailyCost = eventDailyCost(e, an);
+      const baselineCovered = eventBaselineCovered(an);
       return [
         e.customer,
         e.summary,
@@ -1274,6 +1296,8 @@ export default function PlannedEventsPage() {
         cost == null ? "" : cost.toFixed(2),
         an?.totalCostUsd != null ? an.totalCostUsd.toFixed(2) : "",
         dailyCost != null ? dailyCost.toFixed(2) : "",
+        baselineCovered != null ? baselineCovered.toFixed(2) : "",
+        an ? eventUnusedBaseline(an).toFixed(2) : "",
         an?.baselineCostUsd != null ? an.baselineCostUsd.toFixed(2) : "",
         an?.hourlyBaselineUsd != null ? an.hourlyBaselineUsd.toFixed(4) : "",
         an?.hourlyScaledUsd != null ? an.hourlyScaledUsd.toFixed(4) : "",
@@ -1595,7 +1619,7 @@ export default function PlannedEventsPage() {
               <div className="absolute right-0 top-full z-40 mt-1 w-40 rounded-md border bg-popover p-2 text-xs shadow-lg">
                 {[
                   ["time", "Start — End"], ["status", "Status"], ["region", "Region"],
-                  ["cost", "Incremental cost"], ["actual", "Actual"], ["baseline", "Baseline"],
+                  ["cost", "Incremental cost"], ["actual", "Actual"], ["baseline", "Baseline-covered"],
                   ["dailyAvg", "Daily avg"], ["expected", "Expected"], ["peak", "Peak"], ["vsExp", "vs Exp"],
                 ].map(([key, label]) => (
                   <label key={key} className="flex items-center gap-2 py-0.5">
@@ -1777,7 +1801,7 @@ export default function PlannedEventsPage() {
                       </th>
                     )}
                     {visibleColumns.actual && <th className="px-3 py-1.5 text-right font-medium">Actual</th>}
-                    {visibleColumns.baseline && <th className="px-3 py-1.5 text-right font-medium">Baseline</th>}
+                    {visibleColumns.baseline && <th className="px-3 py-1.5 text-right font-medium">Baseline-covered</th>}
                     {visibleColumns.dailyAvg && <th className="px-3 py-1.5 text-right font-medium">Daily avg</th>}
                     {visibleColumns.expected && <th className="px-3 py-1.5 text-right font-medium">Expected</th>}
                     {visibleColumns.peak && <th className="px-3 py-1.5 text-right font-medium">Peak</th>}
@@ -1908,8 +1932,15 @@ export default function PlannedEventsPage() {
                             </td>
                           )}
                           {visibleColumns.baseline && (
-                            <td className="px-3 py-1.5 text-right font-mono text-[11px]">
-                              {an?.baselineCostUsd != null ? fmtCurrency(an.baselineCostUsd) : "—"}
+                            <td
+                              className="px-3 py-1.5 text-right font-mono text-[11px]"
+                              title={
+                                an && an.baselineCostUsd != null
+                                  ? `Actual spend covered by baseline · potential baseline ${fmtCurrency(an.baselineCostUsd)}${eventUnusedBaseline(an) > 0.01 ? ` · unused baseline capacity ${fmtCurrency(eventUnusedBaseline(an))}` : ""}`
+                                  : undefined
+                              }
+                            >
+                              {eventBaselineCovered(an) != null ? fmtCurrency(eventBaselineCovered(an)!) : "—"}
                             </td>
                           )}
                           {visibleColumns.dailyAvg && (
@@ -1991,18 +2022,16 @@ export default function PlannedEventsPage() {
                                       <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Window total (ties to Cost Explorer)</div>
                                       <div className="font-mono text-sm font-semibold">{fmtCurrency(an.totalCostUsd)}</div>
                                       <div className="text-[10px] text-muted-foreground font-mono">
-                                        {(() => {
-                                          const baseline = an.baselineCostUsd ?? 0;
-                                          const incremental = an.incrementalCostUsd ?? 0;
-                                          const belowBaseline = Math.max(0, baseline + incremental - an.totalCostUsd);
-                                          return (
-                                            <>
-                                              {fmtCurrency(baseline)} baseline + {fmtCurrency(incremental)} incremental
-                                              {belowBaseline > 0.01 ? <> − {fmtCurrency(belowBaseline)} below baseline</> : null} = {fmtCurrency(an.totalCostUsd)}
-                                            </>
-                                          );
-                                        })()}
+                                        {fmtCurrency(eventBaselineCovered(an) ?? 0)} baseline-covered + {fmtCurrency(an.incrementalCostUsd ?? 0)} incremental = {fmtCurrency(an.totalCostUsd)}
                                       </div>
+                                      {eventUnusedBaseline(an) > 0.01 ? (
+                                        <div
+                                          className="text-[10px] text-muted-foreground/80 font-mono"
+                                          title="Potential baseline not used because actual hourly spend was below the baseline rate"
+                                        >
+                                          Potential baseline {fmtCurrency(an.baselineCostUsd ?? 0)} · {fmtCurrency(eventUnusedBaseline(an))} unused baseline capacity
+                                        </div>
+                                      ) : null}
                                     </div>
                                   </div>
                                 ) : null}
@@ -2291,7 +2320,7 @@ export default function PlannedEventsPage() {
                       <div className="space-y-2 border-t bg-muted/20 p-3">
                         <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-muted-foreground">
                           <span>
-                            Incremental {fmtCurrency(an?.incrementalCostUsd ?? 0)} · Window {fmtCurrency(an?.totalCostUsd ?? 0)} · Baseline {fmtCurrency(an?.baselineCostUsd ?? 0)}
+                            Incremental {fmtCurrency(an?.incrementalCostUsd ?? 0)} · Window {fmtCurrency(an?.totalCostUsd ?? 0)} · Baseline-covered {fmtCurrency(eventBaselineCovered(an) ?? 0)}{eventUnusedBaseline(an) > 0.01 ? ` · Unused baseline ${fmtCurrency(eventUnusedBaseline(an))}` : ""}
                           </span>
                           <div className="flex gap-1">
                             <Button variant="outline" size="sm" className="h-6 px-2 text-[10px]" onClick={() => { void runAnalysis(ev, ev.preBufferHours ?? 2, ev.postBufferHours ?? 1); void loadInsights(ev, ev.preBufferHours ?? 2, ev.postBufferHours ?? 1); }}>

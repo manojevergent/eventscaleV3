@@ -266,7 +266,7 @@ async function buildCsv(section: string, period = "7d"): Promise<string> {
       return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
     };
     const lines = [
-      "event_id,customer,event,starts_at_utc,ends_at_utc,status,region,expected_traffic,incremental_cost_usd,window_total_usd,event_daily_cost_usd,baseline_cost_usd,hourly_baseline_usd,hourly_scaled_usd,baseline_instances,scaled_instances,mapped_assets,monthly_fleet_spend,cost_source",
+      "event_id,customer,event,starts_at_utc,ends_at_utc,status,region,expected_traffic,incremental_cost_usd,window_total_usd,event_daily_cost_usd,baseline_covered_cost_usd,unused_baseline_capacity_usd,potential_baseline_cost_usd,hourly_baseline_usd,hourly_scaled_usd,baseline_instances,scaled_instances,mapped_assets,monthly_fleet_spend,cost_source",
     ];
     for (const e of events) {
       const c = costs[e.id];
@@ -277,6 +277,8 @@ async function buildCsv(section: string, period = "7d"): Promise<string> {
           c ? (c.incrementalCostUsd ?? 0).toFixed(2) : "",
           c ? c.totalCostUsd.toFixed(2) : "",
           dailyCost != null ? dailyCost.toFixed(2) : "",
+          c ? (c.baselineCoveredCostUsd ?? Math.max(0, c.totalCostUsd - (c.incrementalCostUsd ?? 0))).toFixed(2) : "",
+          c ? (c.unusedBaselineUsd ?? 0).toFixed(2) : "",
           c ? (c.baselineCostUsd ?? 0).toFixed(2) : "",
           c ? (c.hourlyBaselineUsd ?? 0).toFixed(4) : "",
           c ? (c.hourlyScaledUsd ?? 0).toFixed(4) : "",
