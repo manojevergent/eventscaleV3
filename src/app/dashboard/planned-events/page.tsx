@@ -2000,8 +2000,11 @@ export default function PlannedEventsPage() {
                               <div className="rounded-xl border bg-card p-4 space-y-4 shadow-inner">
                                 <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3">
                                   <div>
-                                    <h3 className="font-bold text-base flex items-center gap-2">
-                                      Event cost for <span className="text-primary">[{ev.customer} — {ev.summary}]</span>
+                                    <h3 className="flex min-w-0 items-center gap-1.5 text-xs font-semibold">
+                                      <span className="shrink-0">Event cost for</span>
+                                      <span className="truncate text-primary" title={`[${ev.customer} — ${ev.summary}]`}>
+                                        [{ev.customer} — {ev.summary}]
+                                      </span>
                                     </h3>
                                     <p className="text-xs text-muted-foreground">
                                       Account-wide cost measured from the hourly cost ledger between {fmtDateTime(an?.windowStart || ev.startsAt)} and {fmtDateTime(an?.windowEnd || ev.endsAt)} (event hours plus pre/post buffer).
