@@ -7,8 +7,8 @@ import {
   Wand2, Bookmark, Columns3, Keyboard, Upload, FileSpreadsheet, Table2, AlertTriangle,
   Layers, Server, Info, X,
 } from "lucide-react";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DateTimeRangePicker } from "@/components/date-time-range-picker";
+import { IncrementalCostInfoButton } from "@/components/incremental-cost-info";
 import { PlannedEventInsightsPanel, type EventInsightData } from "@/components/planned-event-insights";
 import { PlannedEventsCalendarView } from "@/components/planned-events-calendar-view";
 import { AwsServiceIcon, AwsServiceLabel, resolveAwsService } from "@/components/aws-service-icon";
@@ -1880,35 +1880,7 @@ export default function PlannedEventsPage() {
                                   <div className="text-right">
                                     <span className="text-xs text-muted-foreground flex items-center justify-end gap-1">
                                       {an?.costSource === "fleet-estimated" ? "Est. fleet window cost" : "Incremental event cost"}
-                                      <Tooltip>
-                                        <TooltipTrigger asChild>
-                                          <Info className="h-3 w-3 cursor-help shrink-0" />
-                                        </TooltipTrigger>
-                                        <TooltipContent side="left" className="max-w-sm text-xs space-y-2 text-left leading-relaxed">
-                                          {an?.costSource === "ledger-measured" ? (
-                                            <>
-                                              <p className="font-semibold">Measured from billing ledger</p>
-                                              <p>Hourly spend above the account&rsquo;s normal run-rate across the event window (event duration + pre/post buffers).</p>
-                                              <p className="font-mono text-[10px] leading-5">
-                                                {an.baselineIsManual
-                                                  ? <>baseline = manual override ({fmtCurrency((an.hourlyBaselineUsd ?? 0) * 24)}/day)</>
-                                                  : <>baseline = median $/hr over 14 days before event</>
-                                                }<br/>incremental = Σ max(0, hourly_cost − baseline)
-                                              </p>
-                                            </>
-                                          ) : an?.costSource === "fleet-estimated" ? (
-                                            <>
-                                              <p className="font-semibold">Estimated fleet window cost</p>
-                                              <p>Billing data not yet ingested for this period. Shows what the fleet costs to run during this window at its normal rate.</p>
-                                              <p className="font-mono text-[10px] leading-5">
-                                                hourly_rate = fleet_monthly / month_hours<br/>window_cost = hourly_rate × window_hours
-                                              </p>
-                                            </>
-                                          ) : (
-                                            <p>No billing data for this window. Will appear once Cost Explorer data covers these hours.</p>
-                                          )}
-                                        </TooltipContent>
-                                      </Tooltip>
+                                      <IncrementalCostInfoButton analysis={an} eventLabel={`[${ev.customer} — ${ev.summary}]`} />
                                     </span>
                                     <span className={cn("text-xl font-bold font-mono", an?.costSource === "fleet-estimated" ? "text-amber-600" : "text-emerald-600")}>
                                       {analyzingId === ev.id ? "Analyzing..." : an?.costSource === "fleet-estimated"
